@@ -1,0 +1,44 @@
+-- 014_add_meta_connection_reporting.sql
+-- Campaign Reporting: an independent, operator-controlled Start/Stop switch
+-- for automated campaign collection on a Meta connection.
+--
+-- WHY A NEW COLUMN AND NOT AN EXISTING FIELD
+--
+-- MetaConnection already carries two other state dimensions and both are
+-- actively load-bearing:
+--
+--   status              -- lifecycle: 'unverified' (active) | 'disconnected'
+--                          (torn down). CHECK-constrained to exactly those two
+--                          values, and every "is this connection usable" guard
+--                          in the Dashboard is written against it. Widening it
+--                          to carry an operational switch would conflate
+--                          connection health with an operator's intent and
+--                          break those guards.
+--   provisioning_state  -- the provisioning/verification workflow
+--                          (draft -> provisioning -> awaiting_human_login ->
+--                          verifying -> connected | failed). Written by the
+--                          verifier's state machine, which guarantees that
+--                          'verifying' is never left behind on any path.
+--
+-- Campaign Reporting is neither of those: it records what the operator has
+-- *asked for*, not what is connected, verified or healthy. So it gets its own
+-- column and its own single-writer repository method.
+--
+-- FAIL-CLOSED DEFAULT
+--
+-- DEFAULT 0 (Stopped) is deliberate. Every row that exists when this migration
+-- runs becomes Stopped, so an existing connection never begins collecting
+-- merely because a migration was applied — the operator must press Start
+-- Reporting. This is the safe direction for a system that drives a real
+-- external account: the default state of a new capability is "off", not "on".
+--
+-- SQLite stores booleans as INTEGER 0/1; the repository owns the
+-- INTEGER -> boolean conversion, mirroring users.is_active from migration 011.
+-- NOT NULL guarantees every future read sees a definite value, so no consumer
+-- ever has to decide what null means.
+ALTER TABLE meta_connections
+  ADD COLUMN campaign_reporting_enabled INTEGER NOT NULL DEFAULT 0;
+
+-- Deliberately no index. The column is read as part of a full row load by
+-- primary key or by listAll() on this (small, admin-scale) table; it is never
+-- a filter predicate. An index here would be write cost with no read benefit.

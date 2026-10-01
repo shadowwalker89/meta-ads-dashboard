@@ -32,6 +32,9 @@ const ALL_FILES = [
   "009_add_campaign_assignments.sql",
   "010_add_auth_id_to_users.sql",
   "011_add_user_active.sql",
+  "012_add_meta_connections.sql",
+  "013_meta_connection_provisioning.sql",
+  "014_add_meta_connection_reporting.sql",
 ];
 
 function createTestDb() {
@@ -97,14 +100,42 @@ test("fresh database applies every migration in order and records them", () => {
   assert.equal(isActive.notnull, 1, "users.is_active should be required");
   assert.equal(isActive.dflt_value, "1", "users.is_active should default to active");
 
+  const connectionColumns = (
+    db.prepare("PRAGMA table_info(meta_connections)").all() as {
+      name: string;
+      notnull: number;
+      dflt_value: string | null;
+    }[]
+  );
+  assert.ok(connectionColumns.some((column) => column.name === "profile_id"));
+  assert.ok(connectionColumns.some((column) => column.name === "identity_label"));
+  const reportingColumn = connectionColumns.find(
+    (column) => column.name === "campaign_reporting_enabled"
+  );
+  assert.ok(reportingColumn, "meta_connections.campaign_reporting_enabled should exist after 014");
+  assert.equal(reportingColumn.notnull, 1, "campaign_reporting_enabled must be NOT NULL");
+  assert.equal(reportingColumn.dflt_value, "0", "campaign_reporting_enabled must default to Stopped");
+  const adAccountColumns = (
+    db.prepare("PRAGMA table_info(ad_accounts)").all() as { name: string }[]
+  ).map((column) => column.name);
+  assert.ok(adAccountColumns.includes("meta_connection_id"));
+
   db.close();
 });
 
 test("011 introduces users.is_active after the original schema migrations", () => {
   const dir = mkdtempSync(join(tmpdir(), "migrate-user-active-"));
   const db = createTestDb();
+  // Selected BY NAME rather than by index from the end. Index-based
+  // selection silently retargets whenever a migration is appended, which is
+  // exactly the failure mode that lets a new migration go unapplied here.
+  const fileNamed = (name: string) => ALL_FILES[ALL_FILES.indexOf(name)];
+  const stage = (name: string) => {
+    copyFileSync(join(MIGRATIONS_DIR, name), join(dir, name));
+    runMigrations(db, dir);
+  };
   try {
-    for (const file of ALL_FILES.slice(0, -1)) {
+    for (const file of ALL_FILES.slice(0, ALL_FILES.indexOf("011_add_user_active.sql"))) {
       copyFileSync(join(MIGRATIONS_DIR, file), join(dir, file));
     }
 
@@ -114,18 +145,87 @@ test("011 introduces users.is_active after the original schema migrations", () =
     ).map((column) => column.name);
     assert.ok(!before.includes("is_active"), "baseline and migrations through 010 must not define users.is_active");
 
-    const finalMigration = ALL_FILES[ALL_FILES.length - 1];
-    copyFileSync(join(MIGRATIONS_DIR, finalMigration), join(dir, finalMigration));
-    runMigrations(db, dir);
+    stage(fileNamed("011_add_user_active.sql"));
 
     const after = (
       db.prepare("PRAGMA table_info(users)").all() as { name: string }[]
     ).map((column) => column.name);
     assert.ok(after.includes("is_active"), "011 must add users.is_active");
+    stage(fileNamed("012_add_meta_connections.sql"));
+    stage(fileNamed("013_meta_connection_provisioning.sql"));
+    stage(fileNamed("014_add_meta_connection_reporting.sql"));
     const applied = (
       db.prepare("SELECT name FROM _migrations ORDER BY name").all() as { name: string }[]
     ).map((row) => row.name);
     assert.deepEqual(applied, ALL_FILES);
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("014 adds a fail-closed campaign reporting switch to existing Meta connections", () => {
+  const dir = mkdtempSync(join(tmpdir(), "migrate-reporting-"));
+  const db = createTestDb();
+  try {
+    // A database that already has real connections but has never seen 014.
+    for (const file of ALL_FILES.slice(0, ALL_FILES.indexOf("014_add_meta_connection_reporting.sql"))) {
+      copyFileSync(join(MIGRATIONS_DIR, file), join(dir, file));
+    }
+    runMigrations(db, dir);
+
+    // The pre-014 schema genuinely lacks the column — asserted before the
+    // migration runs, so this proves 014 is what introduces it.
+    const before = (
+      db.prepare("PRAGMA table_info(meta_connections)").all() as { name: string }[]
+    ).map((column) => column.name);
+    assert.ok(
+      !before.includes("campaign_reporting_enabled"),
+      "migrations through 013 must not define campaign_reporting_enabled"
+    );
+
+    db.prepare(
+      `INSERT INTO meta_connections (id, name, status, profile_id, created_at, updated_at)
+       VALUES ('conn-1', 'Existing connection', 'unverified', 'profile-1', ?, ?)`
+    ).run("2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
+
+    // Now apply 014 to a database that already holds a real connection row.
+    copyFileSync(
+      join(MIGRATIONS_DIR, "014_add_meta_connection_reporting.sql"),
+      join(dir, "014_add_meta_connection_reporting.sql")
+    );
+    runMigrations(db, dir);
+
+    const column = (
+      db.prepare("PRAGMA table_info(meta_connections)").all() as {
+        name: string;
+        notnull: number;
+        dflt_value: string | null;
+      }[]
+    ).find((c) => c.name === "campaign_reporting_enabled");
+
+    assert.ok(column, "meta_connections.campaign_reporting_enabled should exist after 014");
+    assert.equal(column.notnull, 1, "campaign_reporting_enabled must be NOT NULL");
+    assert.equal(column.dflt_value, "0", "campaign_reporting_enabled must default to Stopped");
+
+    // The migration itself must move the pre-existing row to Stopped —
+    // applying a migration must never start collecting on its own.
+    const row = db
+      .prepare("SELECT campaign_reporting_enabled FROM meta_connections WHERE id = ?")
+      .get("conn-1") as { campaign_reporting_enabled: number };
+    assert.equal(
+      Number(row.campaign_reporting_enabled),
+      0,
+      "an existing connection must read back as Stopped (fail-closed)"
+    );
+
+    // Re-running is safe and must not disturb the already-migrated value.
+    db.prepare("UPDATE meta_connections SET campaign_reporting_enabled = 1 WHERE id = ?").run("conn-1");
+    runMigrations(db, dir);
+    const after = db
+      .prepare("SELECT campaign_reporting_enabled FROM meta_connections WHERE id = ?")
+      .get("conn-1") as { campaign_reporting_enabled: number };
+    assert.equal(Number(after.campaign_reporting_enabled), 1, "re-running 014 must not reset reporting state");
   } finally {
     db.close();
     rmSync(dir, { recursive: true, force: true });

@@ -4,6 +4,7 @@ export * from "./client.repository";
 export * from "./package.repository";
 export * from "./admin-assignment.repository";
 export * from "./ad-account.repository";
+export * from "./meta-connection.repository";
 export * from "./campaign.repository";
 export * from "./insight-snapshot.repository";
 export * from "./dashboard-preference.repository";

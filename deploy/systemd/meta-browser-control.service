@@ -1,0 +1,60 @@
+[Unit]
+Description=Meta Ads Browser Control (persistent human browser sessions)
+Documentation=file:/home/collector/meta-ads-dashboard/deploy/systemd/meta-browser-control.service
+After=network-online.target
+
+# A misconfiguration (missing/short BROWSER_CONTROL_SECRET, non-loopback bind)
+# makes the process exit non-zero immediately. Without a start limit, systemd
+# would retry every RestartSec forever and bury the real error in the journal.
+# Five attempts per five minutes, then it gives up and stays failed.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=/home/collector/meta-ads-dashboard/apps/collector
+ExecStart=/usr/bin/pnpm start:browser-control
+
+Environment=NODE_ENV=production
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=HOME=/home/collector
+Environment=COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+
+# Optional (`-`): a missing file must not block startup, because the process
+# then fails with an explicit "BROWSER_CONTROL_SECRET must be set to at least
+# 32 characters" that names the actual problem. The alternative — a hard
+# EnvironmentFile — turns a clear application error into a bare systemd one.
+#
+# This file is the ONLY place the shared signing secret lives. Both the
+# Dashboard and this service read BROWSER_CONTROL_SECRET from it; it is never
+# passed on a command line, never written to a unit file and never logged.
+EnvironmentFile=-/home/collector/meta-ads-dashboard/.env.production
+
+# Loopback only, stated explicitly so the constraint is visible in
+# `systemctl --user cat`. The application independently refuses to start on any
+# non-loopback BROWSER_CONTROL_HOST, so this is the documented intent rather
+# than the only enforcement.
+Environment=BROWSER_CONTROL_HOST=127.0.0.1
+Environment=BROWSER_CONTROL_PORT=7443
+
+# Conservative restart. Deliberately NOT `always`: a clean SIGTERM stop is a
+# deliberate operator action and should stay stopped.
+Restart=on-failure
+RestartSec=5
+
+# SIGTERM is a first-class shutdown signal for this process: it closes the
+# listener, then closes every human browser session and its Xvfb, x11vnc,
+# websockify and Chromium children. The default `control-group` kill mode would
+# SIGTERM the whole cgroup directly, racing that cleanup; `mixed` signals only
+# the main process and escalates to SIGKILL for the cgroup only after
+# TimeoutStopSec, so the graceful path gets a real chance to finish.
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=45
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=meta-browser-control
+
+[Install]
+WantedBy=default.target

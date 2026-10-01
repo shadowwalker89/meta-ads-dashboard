@@ -4,6 +4,7 @@ import type {
   CampaignAssignment,
   Client,
   DashboardKpiKey,
+  MetaConnection,
   Package,
   PricingRule,
   User,
@@ -46,6 +47,14 @@ export const AUDIT_ACTIONS = {
   AD_ACCOUNT_CREATED: "ad_account.created",
   AD_ACCOUNT_SOURCE_UPDATED: "ad_account.source_updated",
   AD_ACCOUNT_STATUS_UPDATED: "ad_account.status_updated",
+  META_CONNECTION_CREATED: "meta_connection.created",
+  META_CONNECTION_UPDATED: "meta_connection.updated",
+  META_CONNECTION_DISCONNECTED: "meta_connection.disconnected",
+  META_CONNECTION_VERIFIED: "meta_connection.verified",
+  META_CONNECTION_AD_ACCOUNT_LINKED: "meta_connection.ad_account_linked",
+  META_CONNECTION_AD_ACCOUNT_UNLINKED: "meta_connection.ad_account_unlinked",
+  META_CONNECTION_REPORTING_STARTED: "meta_connection.campaign_reporting_started",
+  META_CONNECTION_REPORTING_STOPPED: "meta_connection.campaign_reporting_stopped",
   CAMPAIGN_ASSIGNED: "campaign.assigned",
   CAMPAIGN_ASSIGNMENT_CHANGED: "campaign.assignment_changed",
   CAMPAIGN_ASSIGNMENT_DEACTIVATED: "campaign.assignment_deactivated",
@@ -60,6 +69,7 @@ export const AUDIT_TARGET_TYPES = {
   CLIENT: "client",
   PACKAGE: "package",
   AD_ACCOUNT: "ad_account",
+  META_CONNECTION: "meta_connection",
   CAMPAIGN: "campaign",
   USER: "user",
 } as const;
@@ -251,6 +261,99 @@ export class AuditService {
         previousMetaAdAccountId: previous.metaAdAccountId,
       }
     );
+  }
+
+  async recordMetaConnectionCreated(
+    actor: AuditActor,
+    connection: Pick<MetaConnection, "id" | "name">
+  ): Promise<void> {
+    await this.append(actor, AUDIT_ACTIONS.META_CONNECTION_CREATED, AUDIT_TARGET_TYPES.META_CONNECTION, connection.id, {
+      name: connection.name,
+    });
+  }
+
+  async recordMetaConnectionUpdated(
+    actor: AuditActor,
+    connection: Pick<MetaConnection, "id" | "name">,
+    previousName: string
+  ): Promise<void> {
+    await this.append(actor, AUDIT_ACTIONS.META_CONNECTION_UPDATED, AUDIT_TARGET_TYPES.META_CONNECTION, connection.id, {
+      name: connection.name,
+      previousName,
+    });
+  }
+
+  async recordMetaConnectionDisconnected(
+    actor: AuditActor,
+    connection: Pick<MetaConnection, "id" | "name">
+  ): Promise<void> {
+    await this.append(actor, AUDIT_ACTIONS.META_CONNECTION_DISCONNECTED, AUDIT_TARGET_TYPES.META_CONNECTION, connection.id, {
+      name: connection.name,
+    });
+  }
+
+  /**
+   * Records a successful Meta Connection verification.
+   *
+   * Deliberately records only non-sensitive facts — that it happened, which
+   * connection, and when. No cookies, tokens, session material or handoff
+   * contents are passed in, and there is no parameter through which they could
+   * be: the caller supplies a connection and a timestamp.
+   */
+  async recordMetaConnectionVerified(
+    actor: AuditActor,
+    connection: Pick<MetaConnection, "id" | "name">,
+    verifiedAt: Date
+  ): Promise<void> {
+    await this.append(actor, AUDIT_ACTIONS.META_CONNECTION_VERIFIED, AUDIT_TARGET_TYPES.META_CONNECTION, connection.id, {
+      name: connection.name,
+      verifiedAt: verifiedAt.toISOString(),
+    });
+  }
+
+  async recordMetaConnectionAdAccountChanged(
+    actor: AuditActor,
+    connectionId: string,
+    adAccountId: string,
+    linked: boolean
+  ): Promise<void> {
+    await this.append(
+      actor,
+      linked ? AUDIT_ACTIONS.META_CONNECTION_AD_ACCOUNT_LINKED : AUDIT_ACTIONS.META_CONNECTION_AD_ACCOUNT_UNLINKED,
+      AUDIT_TARGET_TYPES.META_CONNECTION,
+      connectionId,
+      { adAccountId }
+    );
+  }
+
+  /**
+   * Records a Campaign Reporting Start.
+   *
+   * Two explicit actions rather than one `updated`, because Start and Stop are
+   * opposite operational intents that an operator must be able to distinguish
+   * after the fact — the same reason verification is not folded into `updated`.
+   *
+   * Carries only the connection's identity and name. No browser credential,
+   * session material, cookie or token has any parameter through which it could
+   * be passed, because this records an intent flag, not a session event.
+   */
+  async recordMetaConnectionReportingStarted(
+    actor: AuditActor,
+    connection: Pick<MetaConnection, "id" | "name">
+  ): Promise<void> {
+    await this.append(actor, AUDIT_ACTIONS.META_CONNECTION_REPORTING_STARTED, AUDIT_TARGET_TYPES.META_CONNECTION, connection.id, {
+      name: connection.name,
+    });
+  }
+
+  /** Records a Campaign Reporting Stop. Counterpart to the record above. */
+  async recordMetaConnectionReportingStopped(
+    actor: AuditActor,
+    connection: Pick<MetaConnection, "id" | "name">
+  ): Promise<void> {
+    await this.append(actor, AUDIT_ACTIONS.META_CONNECTION_REPORTING_STOPPED, AUDIT_TARGET_TYPES.META_CONNECTION, connection.id, {
+      name: connection.name,
+    });
   }
 
   async recordAdAccountStatusUpdated(

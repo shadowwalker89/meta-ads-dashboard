@@ -29,6 +29,7 @@ const EXPECTED_TABLES = [
   "collector_jobs",
   "pricing_rules",
   "campaign_assignments",
+  "meta_connections",
 ];
 
 test("pg migrations: discovery is deterministic (*.sql, filename order)", () => {
@@ -37,6 +38,9 @@ test("pg migrations: discovery is deterministic (*.sql, filename order)", () => 
     "002_add_campaign_assignments_pg.sql",
     "003_add_auth_id_to_users_pg.sql",
     "004_add_user_active_pg.sql",
+    "005_add_meta_connections_pg.sql",
+    "006_meta_connection_provisioning_pg.sql",
+    "007_add_meta_connection_reporting_pg.sql",
   ]);
 });
 
@@ -57,7 +61,19 @@ test("pg baseline: defines every current table with approved PG types", () => {
     join(process.cwd(), "src", "migrations-pg", "004_add_user_active_pg.sql"),
     "utf-8"
   );
-  const combinedSql = sql001 + "\n" + sql002 + "\n" + sql003 + "\n" + sql004;
+  const sql005 = readFileSync(
+    join(process.cwd(), "src", "migrations-pg", "005_add_meta_connections_pg.sql"),
+    "utf-8"
+  );
+  const sql006 = readFileSync(
+    join(process.cwd(), "src", "migrations-pg", "006_meta_connection_provisioning_pg.sql"),
+    "utf-8"
+  );
+  const sql007 = readFileSync(
+    join(process.cwd(), "src", "migrations-pg", "007_add_meta_connection_reporting_pg.sql"),
+    "utf-8"
+  );
+  const combinedSql = sql001 + "\n" + sql002 + "\n" + sql003 + "\n" + sql004 + "\n" + sql005 + "\n" + sql006 + "\n" + sql007;
 
   for (const table of EXPECTED_TABLES) {
     assert.match(combinedSql, new RegExp(`CREATE TABLE ${table} \\(`));
@@ -104,6 +120,9 @@ async function resetAndMigrate(): Promise<PostgresDatabase> {
     "002_add_campaign_assignments_pg.sql",
     "003_add_auth_id_to_users_pg.sql",
     "004_add_user_active_pg.sql",
+    "005_add_meta_connections_pg.sql",
+    "006_meta_connection_provisioning_pg.sql",
+    "007_add_meta_connection_reporting_pg.sql",
   ]);
   assert.deepEqual(result.skipped, []);
   return db;
@@ -122,6 +141,10 @@ test(
         "001_init_pg.sql",
         "002_add_campaign_assignments_pg.sql",
         "003_add_auth_id_to_users_pg.sql",
+        "004_add_user_active_pg.sql",
+        "005_add_meta_connections_pg.sql",
+        "006_meta_connection_provisioning_pg.sql",
+        "007_add_meta_connection_reporting_pg.sql",
       ]);
 
       for (const table of [...EXPECTED_TABLES, "_migrations"]) {
@@ -152,6 +175,10 @@ test(
         "001_init_pg.sql",
         "002_add_campaign_assignments_pg.sql",
         "003_add_auth_id_to_users_pg.sql",
+        "004_add_user_active_pg.sql",
+        "005_add_meta_connections_pg.sql",
+        "006_meta_connection_provisioning_pg.sql",
+        "007_add_meta_connection_reporting_pg.sql",
       ]);
 
       const after = await db.query<{ name: string }>(
@@ -183,13 +210,14 @@ test(
         users: 1,
         clients: 1,
         admin_assignments: 2,
-        ad_accounts: 1,
+        ad_accounts: 2,
         campaigns: 1,
         insight_snapshots: 1,
         dashboard_preferences: 2,
         audit_logs: 1,
         collector_jobs: 1,
         pricing_rules: 1,
+        meta_connections: 0,
       };
       for (const [table, expected] of Object.entries(fkExpectations)) {
         const row = await db.queryOne<{ count: string }>(
@@ -238,6 +266,7 @@ test(
         "idx_admin_assignments_admin",
         "idx_admin_assignments_client",
         "idx_ad_accounts_client_id",
+        "idx_ad_accounts_meta_connection_id",
         "idx_campaigns_ad_account_id",
         "idx_insight_snapshots_campaign_id",
         "idx_insight_snapshots_captured_at",
@@ -279,6 +308,11 @@ test(
         ["packages", "features", "jsonb"],
         ["users", "auth_id", "uuid"],
         ["insight_snapshots", "reporting_from", "text"],
+        ["meta_connections", "profile_id", "uuid"],
+        ["meta_connections", "last_verified_at", "timestamp with time zone"],
+        // Campaign Reporting: native BOOLEAN on PG, mirroring the SQLite
+        // INTEGER 0/1, so both providers expose the same domain value.
+        ["meta_connections", "campaign_reporting_enabled", "boolean"],
       ];
       for (const [table, column, expected] of typeExpectations) {
         const row = await db.queryOne<{ data_type: string }>(
@@ -291,6 +325,48 @@ test(
           `${table}.${column} should be ${expected}`
         );
       }
+    } finally {
+      await db.close();
+    }
+  }
+);
+
+test(
+  "pg migrations: campaign reporting is NOT NULL and defaults to Stopped",
+  pgTestOptions,
+  async () => {
+    const db = await resetAndMigrate();
+    try {
+      const column = await db.queryOne<{ is_nullable: string; column_default: string | null }>(
+        `SELECT is_nullable, column_default
+         FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'meta_connections'
+           AND column_name = 'campaign_reporting_enabled'`
+      );
+      assert.equal(column?.is_nullable, "NO", "campaign_reporting_enabled must be NOT NULL");
+      assert.match(
+        column?.column_default ?? "",
+        /false/i,
+        "campaign_reporting_enabled must default to FALSE (fail-closed)"
+      );
+
+      // A row inserted without naming the column must read back as Stopped —
+      // the PG counterpart of the SQLite fail-closed assertion.
+      const id = "00000000-0000-4000-8000-000000000014";
+      await db.execute(
+        `INSERT INTO meta_connections (id, name, status, provisioning_state, profile_id, created_at, updated_at)
+         VALUES ($1, 'Default reporting', 'unverified', 'draft', $2, now(), now())`,
+        [id, "00000000-0000-4000-8000-0000000000f1"]
+      );
+      const row = await db.queryOne<{ campaign_reporting_enabled: boolean | null }>(
+        "SELECT campaign_reporting_enabled FROM meta_connections WHERE id = $1",
+        [id]
+      );
+      assert.equal(
+        row?.campaign_reporting_enabled,
+        false,
+        "a new connection must be Stopped without an explicit write"
+      );
     } finally {
       await db.close();
     }
@@ -328,6 +404,9 @@ test(
           "002_add_campaign_assignments_pg.sql",
           "003_add_auth_id_to_users_pg.sql",
           "004_add_user_active_pg.sql",
+          "005_add_meta_connections_pg.sql",
+          "006_meta_connection_provisioning_pg.sql",
+          "007_add_meta_connection_reporting_pg.sql",
         ]);
         // ...and its partial work must be rolled back (no junk table).
         const junk = await db.queryOne<{ reg: string | null }>(

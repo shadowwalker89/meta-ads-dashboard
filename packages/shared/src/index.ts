@@ -1,4 +1,6 @@
+export * from "./browser-control/index.js";
 export * from "./domain/entities.js";
+export * from "./domain/meta-connection.js";
 export * from "./domain/kpi-catalog.js";
 export * from "./domain/pricing.js";
 export * from "./domain/package.js";

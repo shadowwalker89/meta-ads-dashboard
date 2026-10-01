@@ -21,6 +21,9 @@ const EXPECTED_MIGRATIONS = [
   "009_add_campaign_assignments.sql",
   "010_add_auth_id_to_users.sql",
   "011_add_user_active.sql",
+  "012_add_meta_connections.sql",
+  "013_meta_connection_provisioning.sql",
+  "014_add_meta_connection_reporting.sql",
 ];
 
 const ORIGINAL_DATABASE_PATH = process.env.DATABASE_PATH;

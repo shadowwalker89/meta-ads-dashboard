@@ -3,9 +3,10 @@ import type {
   AdAccountRepository,
   ClientRepository,
   CollectorJobRepository,
+  MetaConnectionRepository,
   PackageRepository,
 } from "@repo/shared";
-import { isCollectionDue, normalizeCollectionFrequency } from "@repo/shared";
+import { isCollectionDue, isMetaConnectionReady, normalizeCollectionFrequency } from "@repo/shared";
 import type { CollectorOrchestrator } from "./collector-orchestrator.js";
 
 /**
@@ -31,6 +32,47 @@ import type { CollectorOrchestrator } from "./collector-orchestrator.js";
  * account, so due-checks are per ad account. Each account's client
  * resolves to its Package (collectionFrequency), and the latest job's
  * startedAt is the last-run marker.
+ *
+ * ELIGIBILITY COMES FIRST, FREQUENCY SECOND
+ *
+ * Before any of that, an ad account must be ELIGIBLE at all. Eligibility needs
+ * three things: the structural prerequisite that the account is actually linked
+ * to a Meta connection, the operator's Campaign Reporting intent
+ * (`MetaConnection.campaignReportingEnabled`, migration 014), and that
+ * connection being operationally ready (`isMetaConnectionReady`).
+ *
+ * A gate that does not pass is a SKIP, never an error. It must not throw, must
+ * not start a CollectorJob (so no `failed` row accumulates on every timer tick),
+ * must not call the orchestrator, and therefore can never open a browser
+ * context or touch a session. Neither "Stop Reporting" nor a disconnected or
+ * unverified connection is a fault to report — they are ordinary operational
+ * states, so they are skipped quietly rather than logged on every tick.
+ *
+ * The three concerns stay separate and are never collapsed:
+ *
+ *   1. eligibility  -- a Meta connection link, Campaign Reporting intent AND
+ *                     connection readiness
+ *   2. frequency    -- Package.collectionFrequency, unchanged by this gate
+ *   3. due-ness     -- isCollectionDue(), unchanged by this gate
+ *
+ * Reporting intent (`campaignReportingEnabled`) and connection readiness
+ * (`isMetaConnectionReady`) are two SEPARATE conditions and both are required.
+ * Neither implies the other, and conflating them would be wrong in both
+ * directions:
+ *
+ *   - Checking only reporting is fail-OPEN: a connection that was disconnected
+ *     or never verified would still launch a browser and reach Meta on every
+ *     due cycle, because nothing downstream re-checks readiness — the provider
+ *     receives only an AdAccount and never sees a MetaConnection.
+ *   - Deriving one from the other is fail-CLOSED but wrong: it would silently
+ *     rewrite the operator's stated intent whenever a connection was
+ *     disconnected or re-verified, so Start would not survive a Disconnect.
+ *
+ * So intent is stored and readiness is evaluated, and the gate requires both.
+ *
+ * The check is read-only: this method never writes to a MetaConnection, so
+ * stopping or starting reporting can never mutate connection health,
+ * verification or provisioning.
  */
 
 export interface CollectionSchedulerDeps {
@@ -38,6 +80,11 @@ export interface CollectionSchedulerDeps {
   adAccountRepository: AdAccountRepository;
   packageRepository: PackageRepository;
   collectorJobRepository: CollectorJobRepository;
+  /**
+   * Read ONLY, to resolve each ad account's Meta Connection and consult its
+   * Campaign Reporting intent. The scheduler never writes to a connection.
+   */
+  metaConnectionRepository: MetaConnectionRepository;
   /** The orchestrator performs the actual collection (due accounts only). */
   orchestrator: CollectorOrchestrator;
 }
@@ -56,7 +103,12 @@ export interface SchedulerRunResult {
   evaluated: number;
   /** Ad accounts collection was actually invoked for. */
   collected: number;
-  /** Ad accounts evaluated but skipped (not due). */
+  /**
+   * Ad accounts evaluated but not collected — either not due, or not eligible.
+   * The two reasons are not separated here on purpose: eligibility is a
+   * deliberate operational skip, not an outcome an operator needs counted
+   * separately from ordinary not-yet-due accounts.
+   */
   skipped: number;
 }
 
@@ -87,6 +139,10 @@ export class CollectionScheduler {
       await this.deps.orchestrator.collectForAdAccount(entry.adAccount);
     }
 
+    // Unchanged derivation: everything evaluated that was not collected. This
+    // covers both reasons not to collect — not eligible (reporting stopped, no
+    // connection) and eligible but not yet due — which is exactly what the
+    // counter has always meant.
     return { evaluated, collected: due.length, skipped: evaluated - due.length };
   }
 
@@ -126,6 +182,15 @@ export class CollectionScheduler {
         for (const adAccount of adAccounts) {
           evaluated += 1;
 
+          // ---- ELIGIBILITY GATE ------------------------------------------
+          // Runs BEFORE the due-check, and is a skip rather than a failure.
+          // Everything below this line is the pre-existing frequency logic,
+          // untouched.
+          if (!(await this.isEligible(adAccount))) {
+            continue;
+          }
+          // ----------------------------------------------------------------
+
           const lastJob =
             await this.deps.collectorJobRepository.findLatestForAdAccount(adAccount.id);
           const lastRunAt = lastJob?.startedAt ?? null;
@@ -146,6 +211,55 @@ export class CollectionScheduler {
     } while (cursor);
 
     return { due, evaluated };
+  }
+
+  /**
+   * Whether this ad account may be collected at all right now.
+   *
+   * Three conditions, in order. Each is a distinct question and none of them is
+   * about frequency or due-ness:
+   *
+   *   1. The account must be linked to a Meta connection. An unlinked account
+   *      has no isolated Collector profile to run under. It is deliberately NOT
+   *      routed into a connection lookup, so there is never a null-keyed lookup
+   *      and never a fallback to a shared profile.
+   *
+   *   2. That connection's Campaign Reporting must be Running
+   *      (`campaignReportingEnabled`) — the operator's explicit intent.
+   *
+   *   3. That connection must be operationally READY
+   *      (`isMetaConnectionReady`), i.e. not disconnected, provisioned to
+   *      `connected`, and verified at least once.
+   *
+   * Conditions 2 and 3 are deliberately independent. Condition 3 is what stops
+   * this gate from being fail-open: nothing downstream re-checks readiness, so
+   * a Running-but-unready connection would otherwise reach Meta on every due
+   * cycle. Readiness is evaluated, never stored onto the intent — which is why
+   * Start survives a Disconnect and resumes on its own once the connection is
+   * usable again.
+   *
+   * A missing connection row is treated as ineligible, which is fail-closed.
+   */
+  private async isEligible(adAccount: AdAccount): Promise<boolean> {
+    const metaConnectionId = adAccount.metaConnectionId;
+    if (!metaConnectionId) {
+      return false;
+    }
+
+    const connection = await this.deps.metaConnectionRepository.findById(metaConnectionId);
+    if (!connection) {
+      return false;
+    }
+
+    if (!connection.campaignReportingEnabled) {
+      return false;
+    }
+
+    if (!isMetaConnectionReady(connection)) {
+      return false;
+    }
+
+    return true;
   }
 
   /**

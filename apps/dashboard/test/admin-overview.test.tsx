@@ -93,6 +93,7 @@ test("navigation: super_admin sees every item including package/pricing", () => 
       "/admin/users",
       "/admin/campaigns",
       "/admin/packages",
+      "/admin/meta-connections",
       "/admin/packages/assign",
       "/admin/pricing",
       "/admin/pricing/config",

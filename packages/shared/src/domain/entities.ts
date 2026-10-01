@@ -102,6 +102,53 @@ export interface CampaignAssignment {
 export type AdAccountStatus = "connected" | "pending" | "error";
 export type CollectorSource = "playwright" | "meta_api";
 
+export type MetaConnectionStatus = "unverified" | "disconnected";
+export type MetaConnectionProvisioningState =
+  | "draft"
+  | "provisioning"
+  | "awaiting_human_login"
+  | "verifying"
+  | "connected"
+  | "failed";
+
+export interface MetaConnection {
+  id: string;
+  name: string;
+  identityLabel: string | null;
+  /**
+   * Lifecycle only: is this connection active or torn down? This is NOT a
+   * verification signal and NOT an operational switch. `unverified` is the
+   * ordinary initial value for every connection, so it says nothing about
+   * whether anyone has signed in.
+   */
+  status: MetaConnectionStatus;
+  provisioningState: MetaConnectionProvisioningState;
+  /**
+   * Campaign Reporting: the operator's explicit Start/Stop intent for
+   * automated campaign collection on this connection.
+   *
+   * This is INTENT, NOT CAPABILITY, and it is deliberately independent of
+   * every other field on this entity. It does NOT mean connected, verified,
+   * healthy, currently collecting, or that a browser session exists. A
+   * connection can legitimately be `true` while disconnected or unverified —
+   * the intent is remembered and collection is separately prevented by
+   * whatever prerequisites are unmet.
+   *
+   * Actual collection eligibility is the conjunction of this flag with the
+   * connection/account prerequisites AND the schedule being due. Those are
+   * three separate questions and are never collapsed into this one field.
+   *
+   * Fail-closed: false means Stopped. Only `updateCampaignReporting` may
+   * write it — verification and (dis)connection must never change it.
+   */
+  campaignReportingEnabled: boolean;
+  createdByUserId: string | null;
+  profileId: string;
+  lastVerifiedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
 export interface AdAccount {
   id: string;
   clientId: string;
@@ -109,6 +156,7 @@ export interface AdAccount {
   status: AdAccountStatus;
   source: CollectorSource;
   metaAdAccountId: string | null;
+  metaConnectionId: string | null;
   createdAt: Date;
 }
 

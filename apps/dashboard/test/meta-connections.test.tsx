@@ -1,0 +1,327 @@
+import "./setup";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  openDatabase,
+  runMigrations,
+  SqliteAdAccountRepository,
+  SqliteCampaignRepository,
+  SqliteAuditLogRepository,
+  SqliteClientRepository,
+  SqliteMetaConnectionRepository,
+  SqlitePackageRepository,
+  SqliteUserRepository,
+} from "@repo/database";
+import type { User, UserRole } from "@repo/shared";
+import {
+  assertCanManageMetaConnections,
+  canManageMetaConnections,
+  getMetaConnectionManagementData,
+  runCreateMetaConnection,
+  runDisconnectMetaConnection,
+  runSetMetaConnectionStatus,
+  runStartCampaignReporting,
+  runStopCampaignReporting,
+  runUpdateMetaConnection,
+} from "@/lib/meta-connections";
+import { AUDIT_ACTIONS } from "@/lib/audit";
+import { DASHBOARD_STRINGS } from "@/lib/i18n/strings";
+import { buildNavItems } from "@/lib/navigation";
+
+type Db = ReturnType<typeof openDatabase>;
+
+function createTestDb(): Db {
+  const db = openDatabase(":memory:");
+  db.pragma("foreign_keys = ON");
+  runMigrations(db);
+  return db;
+}
+
+async function createUser(db: Db, role: UserRole): Promise<User> {
+  return new SqliteUserRepository(db).create({
+    role,
+    fullName: role,
+    email: `${role}-${Math.random().toString(36).slice(2)}@example.com`,
+    clientId: null,
+  });
+}
+
+async function createAccount(db: Db, name: string) {
+  const pkg = await new SqlitePackageRepository(db).create({
+    name: `${name} package`, description: "test", code: name.toLowerCase(),
+    collectionFrequency: 1, maxAdAccounts: null, maxCampaigns: null,
+    retentionDays: null, defaultVisibleKpis: [],
+    features: { charts: false, dataExport: false, advancedReporting: false },
+    pricingDefaults: {}, metricThresholds: {},
+  });
+  const client = await new SqliteClientRepository(db).create({
+    name, businessType: "Test", contactEmail: `${name}@example.com`, packageId: pkg.id, isActive: true,
+  });
+  return new SqliteAdAccountRepository(db).create({
+    clientId: client.id, name: `${name} account`, status: "pending", source: "playwright", metaAdAccountId: null,
+  });
+}
+
+function actor(user: User) {
+  return { id: user.id, role: user.role };
+}
+
+test("meta connections: only super_admin is allowed and navigation is role-gated", () => {
+  assert.equal(canManageMetaConnections({ role: "super_admin" }), true);
+  assert.equal(canManageMetaConnections({ role: "admin" }), false);
+  assert.equal(canManageMetaConnections({ role: "client" }), false);
+  assert.equal(canManageMetaConnections(null), false);
+  assert.doesNotThrow(() => assertCanManageMetaConnections({ role: "super_admin" }));
+  assert.throws(() => assertCanManageMetaConnections({ role: "admin" }), /فقط مدیر کل/);
+  assert.throws(() => assertCanManageMetaConnections({ role: "client" }), /فقط مدیر کل/);
+  assert.ok(!buildNavItems("admin", DASHBOARD_STRINGS.fa).some((item) => item.href === "/admin/meta-connections"));
+  assert.ok(!buildNavItems("client", DASHBOARD_STRINGS.fa).some((item) => item.href === "/admin/meta-connections"));
+  assert.ok(buildNavItems("super_admin", DASHBOARD_STRINGS.fa).some((item) => item.href === "/admin/meta-connections"));
+  const page = readFileSync(join(process.cwd(), "app", "(dashboard)", "admin", "meta-connections", "page.tsx"), "utf8");
+  assert.match(page, /requirePageAccess\("super_admin"\)/);
+});
+
+test("meta connections: create, update and disconnect retain provider profile ID and emit audits", async () => {
+  const db = createTestDb();
+  const user = await createUser(db, "super_admin");
+  const created = await runCreateMetaConnection(actor(user), { name: "  Primary  ", identityLabel: "Business login" }, db);
+  if (!created.ok) throw new Error(created.error);
+  assert.equal(created.value.name, "Primary");
+  assert.equal(created.value.identityLabel, "Business login");
+  assert.match(created.value.profileId, /^[0-9a-f-]{36}$/i);
+  assert.equal(created.value.status, "unverified");
+  assert.equal(created.value.lastVerifiedAt, null);
+
+  const updated = await runUpdateMetaConnection(actor(user), created.value.id, { name: "Renamed", identityLabel: "New identity" }, db);
+  if (!updated.ok) throw new Error(updated.error);
+  const account = await createAccount(db, "Preserved Client");
+  await new SqliteAdAccountRepository(db).updateMetaConnection(account.id, created.value.id, null);
+  const campaign = await new SqliteCampaignRepository(db).create({
+    adAccountId: account.id,
+    name: "Preserved Campaign",
+    objective: "unknown",
+    status: "unknown",
+    scrapedLabel: "Preserved Campaign",
+    metaCampaignId: null,
+  });
+  const disconnected = await runDisconnectMetaConnection(actor(user), created.value.id, db);
+  if (!disconnected.ok) throw new Error(disconnected.error);
+  assert.equal(disconnected.value.status, "disconnected");
+  assert.equal(disconnected.value.profileId, created.value.profileId);
+  assert.equal((await new SqliteAdAccountRepository(db).findById(account.id))?.metaConnectionId, created.value.id);
+  assert.equal((await new SqliteCampaignRepository(db).findById(campaign.id))?.name, "Preserved Campaign");
+
+  const events = await new SqliteAuditLogRepository(db).findByTarget("meta_connection", created.value.id, { limit: 10 });
+  assert.deepEqual(
+    events.items.map((event) => event.action).sort(),
+    [
+      AUDIT_ACTIONS.META_CONNECTION_CREATED,
+      AUDIT_ACTIONS.META_CONNECTION_DISCONNECTED,
+      AUDIT_ACTIONS.META_CONNECTION_UPDATED,
+    ].sort()
+  );
+  assert.ok(!JSON.stringify(events.items).match(/password|cookie|token|storage.?state/i));
+  db.close();
+});
+
+test("meta connections: rejects invalid names, unauthorized mutations, and duplicate disconnect audit", async () => {
+  const db = createTestDb();
+  const superAdmin = await createUser(db, "super_admin");
+  const admin = await createUser(db, "admin");
+  const client = await createUser(db, "client");
+  const invalid = await runCreateMetaConnection(actor(superAdmin), { name: "   " }, db);
+  assert.equal(invalid.ok, false);
+  const created = await runCreateMetaConnection(actor(superAdmin), { name: "Valid" }, db);
+  if (!created.ok) throw new Error(created.error);
+  for (const user of [admin, client]) {
+    assert.equal((await runUpdateMetaConnection(actor(user), created.value.id, { name: "Denied" }, db)).ok, false);
+    assert.equal((await runDisconnectMetaConnection(actor(user), created.value.id, db)).ok, false);
+  }
+  assert.equal((await runUpdateMetaConnection(actor(superAdmin), created.value.id, { name: "x".repeat(101) }, db)).ok, false);
+  assert.equal((await runDisconnectMetaConnection(actor(superAdmin), created.value.id, db)).ok, true);
+  assert.equal((await runDisconnectMetaConnection(actor(superAdmin), created.value.id, db)).ok, false);
+  assert.equal((await runUpdateMetaConnection(actor(superAdmin), "missing", { name: "Still missing" }, db)).ok, false);
+  const events = await new SqliteAuditLogRepository(db).findByTarget("meta_connection", created.value.id, { limit: 10 });
+  assert.equal(events.items.filter((event) => event.action === AUDIT_ACTIONS.META_CONNECTION_DISCONNECTED).length, 1);
+  assert.equal(events.items.filter((event) => event.action === AUDIT_ACTIONS.META_CONNECTION_UPDATED).length, 0);
+  db.close();
+});
+
+test("meta connections: link/unlink validates ownership and exposes only linked accounts", async () => {
+  const db = createTestDb();
+  const user = await createUser(db, "super_admin");
+  const connectionA = await runCreateMetaConnection(actor(user), { name: "A" }, db);
+  const connectionB = await runCreateMetaConnection(actor(user), { name: "B" }, db);
+  assert.equal(connectionA.ok, true);
+  assert.equal(connectionB.ok, true);
+  if (!connectionA.ok || !connectionB.ok) throw new Error("Connection setup failed");
+  const accountA = await createAccount(db, "Client A");
+  const accountB = await createAccount(db, "Client B");
+  assert.equal((await runSetMetaConnectionStatus(actor(user), connectionA.value.id, accountA.id, "link", db)).ok, true);
+  assert.equal((await runSetMetaConnectionStatus(actor(user), connectionA.value.id, accountB.id, "link", db)).ok, true);
+  assert.equal((await runSetMetaConnectionStatus(actor(user), connectionB.value.id, accountB.id, "link", db)).ok, false);
+  const data = await getMetaConnectionManagementData(db);
+  assert.deepEqual(data.connections.find((item) => item.id === connectionA.value.id)?.adAccounts.map(({ id }) => id), [accountA.id, accountB.id]);
+  assert.deepEqual(data.connections.find((item) => item.id === connectionB.value.id)?.adAccounts, []);
+  assert.equal((await runSetMetaConnectionStatus(actor(user), connectionB.value.id, accountA.id, "unlink", db)).ok, false);
+  assert.equal((await runSetMetaConnectionStatus(actor(user), connectionA.value.id, accountA.id, "unlink", db)).ok, true);
+  assert.equal((await runSetMetaConnectionStatus(actor(user), connectionA.value.id, accountB.id, "unlink", db)).ok, true);
+  assert.deepEqual(data.unassignedAdAccounts, []);
+  const refreshed = await getMetaConnectionManagementData(db);
+  assert.deepEqual(refreshed.unassignedAdAccounts.map(({ id }) => id).sort(), [accountA.id, accountB.id].sort());
+  const events = await new SqliteAuditLogRepository(db).findByTarget("meta_connection", connectionA.value.id, { limit: 10 });
+  assert.equal(events.items.filter((event) => event.action === AUDIT_ACTIONS.META_CONNECTION_AD_ACCOUNT_LINKED).length, 2);
+  assert.equal(events.items.filter((event) => event.action === AUDIT_ACTIONS.META_CONNECTION_AD_ACCOUNT_UNLINKED).length, 2);
+  db.close();
+});
+
+// ---------------------------------------------------------------------------
+// Campaign Reporting Start/Stop
+//
+// Reporting is an independent operational switch. These cover authorization,
+// the two audit events, and — most importantly — that it never disturbs
+// connection health or verification, and never works for anyone else.
+// ---------------------------------------------------------------------------
+
+test("reporting: a new connection starts Stopped and only super_admin can change it", async () => {
+  const db = createTestDb();
+  const superAdmin = await createUser(db, "super_admin");
+  const admin = await createUser(db, "admin");
+  const client = await createUser(db, "client");
+  const created = await runCreateMetaConnection(actor(superAdmin), { name: "Reporting" }, db);
+  if (!created.ok) throw new Error(created.error);
+
+  // Fail-closed default: a brand-new connection never collects on its own.
+  assert.equal(created.value.campaignReportingEnabled, false);
+
+  for (const user of [admin, client]) {
+    assert.equal(
+      (await runStartCampaignReporting(actor(user), created.value.id, db)).ok,
+      false,
+      "a non-super_admin must not be able to start reporting"
+    );
+    assert.equal(
+      (await runStopCampaignReporting(actor(user), created.value.id, db)).ok,
+      false,
+      "a non-super_admin must not be able to stop reporting"
+    );
+  }
+
+  // An unauthorized attempt must leave no trace and no audit entry.
+  const repo = new SqliteMetaConnectionRepository(db);
+  assert.equal((await repo.findById(created.value.id))?.campaignReportingEnabled, false);
+  const denied = await new SqliteAuditLogRepository(db).findByTarget(
+    "meta_connection",
+    created.value.id,
+    { limit: 10 }
+  );
+  assert.equal(
+    denied.items.filter((e) => e.action.includes("campaign_reporting")).length,
+    0,
+    "no reporting audit entry for an unauthorized caller"
+  );
+
+  assert.equal((await runStartCampaignReporting(actor(superAdmin), created.value.id, db)).ok, true);
+  assert.equal((await runStopCampaignReporting(actor(superAdmin), created.value.id, db)).ok, true);
+  db.close();
+});
+
+test("reporting: start and stop emit their own audit actions, only after success", async () => {
+  const db = createTestDb();
+  const superAdmin = await createUser(db, "super_admin");
+  const created = await runCreateMetaConnection(actor(superAdmin), { name: "Audited" }, db);
+  if (!created.ok) throw new Error(created.error);
+  const audits = new SqliteAuditLogRepository(db);
+  const actions = async () =>
+    (await audits.findByTarget("meta_connection", created.value.id, { limit: 20 })).items.map(
+      (e) => e.action
+    );
+
+  // Unknown connection: refused, and audited with nothing.
+  assert.equal((await runStartCampaignReporting(actor(superAdmin), "missing-connection", db)).ok, false);
+  assert.equal((await actions()).includes(AUDIT_ACTIONS.META_CONNECTION_REPORTING_STARTED), false);
+
+  const started = await runStartCampaignReporting(actor(superAdmin), created.value.id, db);
+  if (!started.ok) throw new Error(started.error);
+  assert.equal(started.value.campaignReportingEnabled, true);
+  assert.ok((await actions()).includes(AUDIT_ACTIONS.META_CONNECTION_REPORTING_STARTED));
+
+  const stopped = await runStopCampaignReporting(actor(superAdmin), created.value.id, db);
+  if (!stopped.ok) throw new Error(stopped.error);
+  assert.equal(stopped.value.campaignReportingEnabled, false);
+
+  const all = await audits.findByTarget("meta_connection", created.value.id, { limit: 20 });
+  assert.equal(all.items.filter((e) => e.action === AUDIT_ACTIONS.META_CONNECTION_REPORTING_STARTED).length, 1);
+  assert.equal(all.items.filter((e) => e.action === AUDIT_ACTIONS.META_CONNECTION_REPORTING_STOPPED).length, 1);
+  // Identified by the existing target convention, and never carries session material.
+  assert.ok(all.items.every((e) => e.targetEntityType === "meta_connection"));
+  assert.ok(!JSON.stringify(all.items).match(/password|cookie|token|storage.?state|vnc|session/i));
+
+  // Repeating an identical call changes nothing and audits nothing: the log
+  // records state transitions, not button presses. Start, then Start again.
+  assert.equal((await runStartCampaignReporting(actor(superAdmin), created.value.id, db)).ok, true);
+  const beforeNoop = await audits.findByTarget("meta_connection", created.value.id, { limit: 20 });
+  const noop = await runStartCampaignReporting(actor(superAdmin), created.value.id, db);
+  if (!noop.ok) throw new Error(noop.error);
+  assert.equal(noop.value.campaignReportingEnabled, true, "the repeated call still succeeds");
+  const afterNoop = await audits.findByTarget("meta_connection", created.value.id, { limit: 20 });
+  assert.equal(
+    afterNoop.items.length,
+    beforeNoop.items.length,
+    "an idempotent no-op must not be audited"
+  );
+  db.close();
+});
+
+test("reporting: start/stop never change status, provisioningState or lastVerifiedAt", async () => {
+  const db = createTestDb();
+  const superAdmin = await createUser(db, "super_admin");
+  const created = await runCreateMetaConnection(actor(superAdmin), { name: "Independent" }, db);
+  if (!created.ok) throw new Error(created.error);
+  const repo = new SqliteMetaConnectionRepository(db);
+
+  // Put the connection into a verified state through the repository.
+  const verifiedAt = new Date("2026-08-09T10:11:12.000Z");
+  await repo.updateProvisioningState(created.value.id, "connected", verifiedAt);
+  const before = await repo.findById(created.value.id);
+
+  const started = await runStartCampaignReporting(actor(superAdmin), created.value.id, db);
+  if (!started.ok) throw new Error(started.error);
+  const afterStart = await repo.findById(created.value.id);
+  assert.equal(afterStart?.campaignReportingEnabled, true);
+  assert.equal(afterStart?.status, before?.status, "status must be untouched");
+  assert.equal(afterStart?.provisioningState, before?.provisioningState, "provisioningState must be untouched");
+  assert.equal(afterStart?.lastVerifiedAt?.toISOString(), verifiedAt.toISOString(), "lastVerifiedAt must be untouched");
+  assert.equal(afterStart?.profileId, before?.profileId, "profileId must be untouched");
+
+  // And the reverse direction: disconnecting must not stop reporting.
+  await runDisconnectMetaConnection(actor(superAdmin), created.value.id, db);
+  const afterDisconnect = await repo.findById(created.value.id);
+  assert.equal(afterDisconnect?.status, "disconnected");
+  assert.equal(
+    afterDisconnect?.campaignReportingEnabled,
+    true,
+    "disconnect must never stop campaign reporting — intent survives and returns with the connection"
+  );
+
+  const stopped = await runStopCampaignReporting(actor(superAdmin), created.value.id, db);
+  if (!stopped.ok) throw new Error(stopped.error);
+  const afterStop = await repo.findById(created.value.id);
+  assert.equal(afterStop?.campaignReportingEnabled, false);
+  assert.equal(afterStop?.status, "disconnected", "stopping reporting on a disconnected connection is valid");
+  assert.equal(afterStop?.provisioningState, before?.provisioningState);
+  assert.equal(afterStop?.lastVerifiedAt?.toISOString(), verifiedAt.toISOString());
+  db.close();
+});
+
+test("reporting: an unknown connection id is rejected for both start and stop", async () => {
+  const db = createTestDb();
+  const superAdmin = await createUser(db, "super_admin");
+  const start = await runStartCampaignReporting(actor(superAdmin), "does-not-exist", db);
+  const stop = await runStopCampaignReporting(actor(superAdmin), "does-not-exist", db);
+  assert.equal(start.ok, false);
+  assert.equal(stop.ok, false);
+  db.close();
+});

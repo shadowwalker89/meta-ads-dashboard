@@ -20,6 +20,7 @@ import {
   PgAuditLogRepository,
   PgCollectorJobRepository,
   PgCampaignAssignmentRepository,
+  PgMetaConnectionRepository,
 } from "../src/index.js";
 import {
   bigIntColumn,
@@ -133,6 +134,101 @@ async function seedParents(db: PostgresDatabase): Promise<SeedIds> {
   }
   return ids;
 }
+
+test(
+  "pg meta connections: repository metadata and linked-account filtering",
+  pgTestOptions,
+  async () => {
+    const db = await freshMigratedDb();
+    try {
+      const ids = await seedParents(db);
+      const connections = new PgMetaConnectionRepository(db);
+      const accounts = new PgAdAccountRepository(db);
+      const connection = await connections.create({
+        name: "PG Profile",
+        identityLabel: "Business login",
+        profileId: randomUUID(),
+      });
+      assert.equal(connection.identityLabel, "Business login");
+      assert.equal(connection.lastVerifiedAt, null);
+      await accounts.updateMetaConnection(ids.adAccountId, connection.id, null);
+      assert.deepEqual((await connections.findAdAccounts(connection.id)).map(({ id }) => id), [ids.adAccountId]);
+      const changed = await connections.updateMetadata(connection.id, {
+        name: "Renamed PG Profile",
+        identityLabel: null,
+      });
+      assert.equal(changed.name, "Renamed PG Profile");
+      assert.equal(changed.identityLabel, null);
+    } finally {
+      await db.close();
+    }
+  }
+);
+
+test(
+  "pg meta connections: campaign reporting parity with the SQLite provider",
+  pgTestOptions,
+  async () => {
+    const db = await freshMigratedDb();
+    try {
+      const connections = new PgMetaConnectionRepository(db);
+      const connection = await connections.create({
+        name: "PG Reporting",
+        identityLabel: null,
+        profileId: randomUUID(),
+      });
+
+      // Fail-closed on create, identical to SQLite.
+      assert.equal(connection.campaignReportingEnabled, false);
+      assert.equal(
+        (await connections.findById(connection.id))?.campaignReportingEnabled,
+        false
+      );
+
+      // Round-trip and idempotency.
+      assert.equal(
+        (await connections.updateCampaignReporting(connection.id, true)).campaignReportingEnabled,
+        true
+      );
+      assert.equal(
+        (await connections.updateCampaignReporting(connection.id, true)).campaignReportingEnabled,
+        true
+      );
+      assert.equal(
+        (await connections.updateCampaignReporting(connection.id, false)).campaignReportingEnabled,
+        false
+      );
+
+      // Non-interference: reporting writes nothing else.
+      const verifiedAt = new Date("2026-06-07T08:09:10.000Z");
+      await connections.updateProvisioningState(connection.id, "connected", verifiedAt);
+      const started = await connections.updateCampaignReporting(connection.id, true);
+      assert.equal(started.status, "unverified", "status untouched by reporting");
+      assert.equal(started.provisioningState, "connected", "provisioningState untouched by reporting");
+      assert.equal(
+        started.lastVerifiedAt?.toISOString(),
+        verifiedAt.toISOString(),
+        "lastVerifiedAt untouched by reporting"
+      );
+
+      // And the reverse direction: status/provisioning never move reporting.
+      const disconnected = await connections.updateStatus(connection.id, "disconnected");
+      assert.equal(
+        disconnected.campaignReportingEnabled,
+        true,
+        "disconnect must not stop reporting on PG either"
+      );
+      const reopened = await connections.updateProvisioningState(connection.id, "awaiting_human_login");
+      assert.equal(
+        reopened.campaignReportingEnabled,
+        true,
+        "verification transitions must not stop reporting on PG either"
+      );
+    } finally {
+      await db.close();
+    }
+  }
+);
 
 function snapshotFor(campaignId: string, capturedAt: Date, impressions: number) {
   return {

@@ -36,16 +36,21 @@ async function main() {
     packageEnforcement,
   });
 
-  // The scheduler decides which ad accounts are due (per the client's
-  // package collectionFrequency + latest CollectorJob) and invokes the
-  // orchestrator for exactly those. It is a plain callable service, so
-  // an external cron/Task Scheduler/GH Action can invoke the same path
-  // later without any change here.
+  // The scheduler decides which ad accounts are ELIGIBLE (linked to a Meta
+  // connection whose Campaign Reporting is Running) and then which of those are
+  // due (per the client's package collectionFrequency + latest CollectorJob),
+  // invoking the orchestrator for exactly those. Ineligibility is a silent skip,
+  // never a failed job. It is a plain callable service, so an external
+  // cron/Task Scheduler/GH Action can invoke the same path later without any
+  // change here.
   const scheduler = new CollectionScheduler({
     clientRepository: repos.clientRepository,
     adAccountRepository: repos.adAccountRepository,
     packageRepository: repos.packageRepository,
     collectorJobRepository: repos.collectorJobRepository,
+    // Read-only here: the scheduler consults each connection's reporting
+    // intent and never writes to a MetaConnection.
+    metaConnectionRepository: repos.metaConnectionRepository,
     orchestrator,
   });
 

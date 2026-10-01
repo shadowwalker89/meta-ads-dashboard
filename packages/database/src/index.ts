@@ -18,6 +18,7 @@ export { PgUserRepository } from "./repositories/user.repository.pg.js";
 export { PgClientRepository } from "./repositories/client.repository.pg.js";
 export { PgPackageRepository } from "./repositories/package.repository.pg.js";
 export { PgAdAccountRepository } from "./repositories/ad-account.repository.pg.js";
+export { PgMetaConnectionRepository } from "./repositories/meta-connection.repository.pg.js";
 export { PgCampaignRepository } from "./repositories/campaign.repository.pg.js";
 export { PgAuditLogRepository } from "./repositories/audit-log.repository.pg.js";
 export { PgCollectorJobRepository } from "./repositories/collector-job.repository.pg.js";

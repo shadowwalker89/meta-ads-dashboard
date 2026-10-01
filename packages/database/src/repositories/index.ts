@@ -3,6 +3,7 @@ export * from "./client.repository.sqlite.js";
 export * from "./package.repository.sqlite.js";
 export * from "./admin-assignment.repository.sqlite.js";
 export * from "./ad-account.repository.sqlite.js";
+export * from "./meta-connection.repository.sqlite.js";
 export * from "./campaign.repository.sqlite.js";
 export * from "./insight-snapshot.repository.sqlite.js";
 export * from "./dashboard-preference.repository.sqlite.js";

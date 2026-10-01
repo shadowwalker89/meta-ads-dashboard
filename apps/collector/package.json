@@ -6,17 +6,21 @@
   "main": "src/index.ts",
   "scripts": {
     "start": "tsx src/index.ts",
+    "start:browser-control": "tsx src/browser-control-process.ts",
     "bootstrap-session": "tsx src/bootstrap-session.ts",
     "debug-session": "tsx src/debug-session-check.ts",
     "debug-export": "tsx src/debug-export.ts",
-    "test": "tsx --test test/metrics-parser.test.ts test/collection-scheduler.test.ts test/reporting-window.test.ts test/database.test.ts"
+    "test": "tsx --test test/metrics-parser.test.ts test/collection-scheduler.test.ts test/reporting-window.test.ts test/database.test.ts test/browser-session-manager.test.ts test/remote-browser-display-manager.test.ts test/browser-control.test.ts test/browser-control-runtime.test.ts test/browser-control-process.test.ts test/browser-control-service-auth.test.ts test/browser-control-transport.test.ts test/collector-profile.test.ts test/collector-connection-isolation.test.ts test/collector-execution-contract.test.ts test/connection-verifier.test.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
-    "playwright": "^1.49.1",
+    "@repo/database": "workspace:*",
     "@repo/shared": "workspace:*",
-    "@repo/database": "workspace:*"
+    "playwright": "^1.49.1",
+    "ws": "^8.22.0"
   },
   "devDependencies": {
+    "@types/ws": "^8.18.2",
     "tsx": "^4.19.2",
     "typescript": "^5.7.3"
   }

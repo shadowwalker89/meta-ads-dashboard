@@ -9,6 +9,7 @@ import type {
   CollectorJobRepository,
   DashboardPreferenceRepository,
   InsightSnapshotRepository,
+  MetaConnectionRepository,
   PackageRepository,
   PricingRuleRepository,
   UserRepository,
@@ -25,6 +26,7 @@ import {
   SqliteCollectorJobRepository,
   SqliteDashboardPreferenceRepository,
   SqliteInsightSnapshotRepository,
+  SqliteMetaConnectionRepository,
   SqlitePackageRepository,
   SqlitePricingRuleRepository,
   SqliteUserRepository,
@@ -37,6 +39,7 @@ import { PgClientRepository } from "./repositories/client.repository.pg.js";
 import { PgCollectorJobRepository } from "./repositories/collector-job.repository.pg.js";
 import { PgDashboardPreferenceRepository } from "./repositories/dashboard-preference.repository.pg.js";
 import { PgInsightSnapshotRepository } from "./repositories/insight-snapshot.repository.pg.js";
+import { PgMetaConnectionRepository } from "./repositories/meta-connection.repository.pg.js";
 import { PgPackageRepository } from "./repositories/package.repository.pg.js";
 import { PgPricingRuleRepository } from "./repositories/pricing-rule.repository.pg.js";
 import { PgUserRepository } from "./repositories/user.repository.pg.js";
@@ -116,6 +119,7 @@ export interface RepositoryBundle {
   auditLogRepository: AuditLogRepository;
   pricingRuleRepository: PricingRuleRepository;
   campaignAssignmentRepository: CampaignAssignmentRepository;
+  metaConnectionRepository: MetaConnectionRepository;
 }
 
 /**
@@ -150,6 +154,7 @@ export function createRepositories(
       auditLogRepository: new PgAuditLogRepository(pgDb),
       pricingRuleRepository: new PgPricingRuleRepository(pgDb),
       campaignAssignmentRepository: new PgCampaignAssignmentRepository(pgDb),
+      metaConnectionRepository: new PgMetaConnectionRepository(pgDb),
     };
   }
 
@@ -172,5 +177,6 @@ export function createRepositories(
     auditLogRepository: new SqliteAuditLogRepository(db),
     pricingRuleRepository: new SqlitePricingRuleRepository(db),
     campaignAssignmentRepository: new SqliteCampaignAssignmentRepository(db),
+    metaConnectionRepository: new SqliteMetaConnectionRepository(db),
   };
 }

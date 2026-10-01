@@ -1,0 +1,5 @@
+{
+  "extends": "./tsconfig.json",
+  "//": "Typechecks the test suite as well as src. The base tsconfig only includes src, which let a config-shape mismatch between BrowserControlAuthenticator and its test fixture reach a runtime failure instead of a compile error. The same single pre-existing TS2322 in src/database.ts is reported here; anything else is new.",
+  "include": ["src", "test"]
+}

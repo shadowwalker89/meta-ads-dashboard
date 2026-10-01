@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   Megaphone,
   Package,
+  Plug,
   SlidersHorizontal,
   Users,
 } from "lucide-react";
@@ -52,7 +53,9 @@ export function buildNavItems(
       : []),
     ...(isSuperAdmin
       ? [
-          { title: t.navPackages, href: "/admin/packages", icon: Package },
+           { title: t.navPackages, href: "/admin/packages", icon: Package },
+           { title: t.navMetaConnections, href: "/admin/meta-connections", icon: Plug },
+
           {
             title: t.navAssignPackage,
             href: "/admin/packages/assign",

@@ -71,6 +71,7 @@ test("factory: returns the full SQLite bundle over the given handle", () => {
     "collectorJobRepository",
     "dashboardPreferenceRepository",
     "insightSnapshotRepository",
+    "metaConnectionRepository",
     "packageRepository",
     "pricingRuleRepository",
     "userRepository",

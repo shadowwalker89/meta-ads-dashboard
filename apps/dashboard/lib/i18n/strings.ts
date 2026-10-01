@@ -58,6 +58,7 @@ export interface DashboardStrings {
   navAdminOverview: string;
   navKpiConfig: string;
   navClients: string;
+  navMetaConnections: string;
   navPackages: string;
   navAssignPackage: string;
   navPricingReview: string;
@@ -383,6 +384,64 @@ export interface DashboardStrings {
 
   // Campaign ownership management
   navCampaigns: string;
+  metaConnectionsTitle: string;
+  metaConnectionsSubtitle: string;
+  metaConnectionsCreate: string;
+  metaConnectionsCreateTitle: string;
+  metaConnectionsName: string;
+  metaConnectionsNamePlaceholder: string;
+  metaConnectionsIdentity: string;
+  metaConnectionsIdentityPlaceholder: string;
+  metaConnectionsSave: string;
+  metaConnectionsCancel: string;
+  metaConnectionsEdit: string;
+  metaConnectionsDisconnect: string;
+  metaConnectionsDisconnected: string;
+  metaConnectionsUnverified: string;
+  metaConnectionsEmpty: string;
+  metaConnectionsLastVerified: string;
+  metaConnectionsNeverVerified: string;
+  metaConnectionsProfile: string;
+  metaConnectionsAdAccounts: string;
+  metaConnectionsLinkAccount: string;
+  metaConnectionsUnlinkAccount: string;
+  metaConnectionsNoUnassignedAccounts: string;
+  metaConnectionsConfirmDisconnect: string;
+  metaConnectionsInvalidName: string;
+  metaConnectionsSaved: string;
+  metaConnectionsError: string;
+  browserViewerOpen: string;
+  browserViewerOpenTitle: string;
+  browserViewerPreparing: string;
+  browserViewerStop: string;
+  browserViewerStopConfirm: string;
+  browserViewerStopped: string;
+  browserViewerClose: string;
+  browserViewerConnecting: string;
+  browserViewerClosed: string;
+  browserViewerConnectFailed: string;
+  browserViewerAuthFailed: string;
+  browserViewerUnavailable: string;
+  browserViewerPrepared: string;
+  browserViewerReused: string;
+  browserViewerCanvasLabel: string;
+  browserViewerFocusHint: string;
+  browserViewerFullscreen: string;
+  browserViewerExitFullscreen: string;
+  metaConnectionsVerify: string;
+  metaConnectionsVerifying: string;
+  metaConnectionsVerified: string;
+  metaConnectionsAwaitingLogin: string;
+  metaConnectionsVerifyingHint: string;
+  metaConnectionsReportingTitle: string;
+  metaConnectionsReportingRunning: string;
+  metaConnectionsReportingStopped: string;
+  metaConnectionsReportingStart: string;
+  metaConnectionsReportingStop: string;
+  metaConnectionsReportingHint: string;
+  metaConnectionsReportingFailed: string;
+  browserViewerZoomIn: string;
+  browserViewerZoomOut: string;
   campaignOwnershipTitle: string;
   campaignOwnershipDescription: string;
   campaignOwnershipEmpty: string;
@@ -427,6 +486,14 @@ export interface DashboardStrings {
   auditActionAdAccountCreated: string;
   auditActionAdAccountSourceUpdated: string;
   auditActionAdAccountStatusUpdated: string;
+  auditActionMetaConnectionCreated: string;
+  auditActionMetaConnectionUpdated: string;
+  auditActionMetaConnectionDisconnected: string;
+  auditActionMetaConnectionVerified: string;
+  auditActionMetaConnectionAccountLinked: string;
+  auditActionMetaConnectionAccountUnlinked: string;
+  auditActionMetaConnectionReportingStarted: string;
+  auditActionMetaConnectionReportingStopped: string;
   auditActionCampaignAssigned: string;
   auditActionCampaignAssignmentChanged: string;
   auditActionCampaignAssignmentDeactivated: string;
@@ -469,6 +536,7 @@ export const DASHBOARD_STRINGS: Record<AppLanguage, DashboardStrings> = {
     navAdminOverview: "نمای مدیریت",
     navKpiConfig: "تنظیم KPI مشتریان",
     navClients: "مدیریت مشتریان",
+    navMetaConnections: "اتصال‌های متا",
     navUsers: "مدیریت کاربران",
     navPackages: "مدیریت پکیج‌ها",
     navAssignPackage: "اختصاص پکیج",
@@ -515,6 +583,65 @@ export const DASHBOARD_STRINGS: Record<AppLanguage, DashboardStrings> = {
       "برای هر متریک، یک قانون مؤثر جدید تعریف کنید. قوانین فقط اضافه می‌شوند و هرگز تغییر یا حذف نمی‌شوند.",
     adminUsersTitle: "مدیریت کاربران",
     adminUsersSubtitle: "کاربران برنامه و دسترسی مشتریان را مدیریت کنید.",
+    metaConnectionsTitle: "مدیریت اتصال‌های متا",
+    metaConnectionsSubtitle: "پروفایل‌های مستقل ورود به متا را مدیریت و اکانت‌های تبلیغاتی را به آن‌ها مرتبط کنید. وضعیت اتصال از این صفحه تأیید نمی‌شود.",
+    metaConnectionsCreate: "ایجاد اتصال",
+    metaConnectionsCreateTitle: "ایجاد اتصال متا",
+    metaConnectionsName: "نام اتصال",
+    metaConnectionsNamePlaceholder: "مثلاً حساب تجاری اصلی",
+    metaConnectionsIdentity: "هویت ورود متا (اختیاری)",
+    metaConnectionsIdentityPlaceholder: "نام یا شناسه‌ی قابل تشخیص",
+    metaConnectionsSave: "ذخیره",
+    metaConnectionsCancel: "انصراف",
+    metaConnectionsEdit: "ویرایش",
+    metaConnectionsDisconnect: "قطع اتصال",
+    metaConnectionsDisconnected: "قطع‌شده",
+    metaConnectionsUnverified: "فعال، تأییدنشده",
+    metaConnectionsEmpty: "هنوز اتصالی ایجاد نشده است.",
+    metaConnectionsLastVerified: "آخرین تأیید",
+    metaConnectionsNeverVerified: "هرگز تأیید نشده",
+    metaConnectionsProfile: "شناسه پروفایل",
+    metaConnectionsAdAccounts: "اکانت‌های تبلیغاتی مرتبط",
+    metaConnectionsLinkAccount: "افزودن اکانت تبلیغاتی",
+    metaConnectionsUnlinkAccount: "حذف از اتصال",
+    metaConnectionsNoUnassignedAccounts: "اکانت تبلیغاتی تخصیص‌نیافته‌ای وجود ندارد.",
+    metaConnectionsConfirmDisconnect: "اتصال قطع شود؟ اکانت‌ها و داده‌های کمپین حفظ می‌شوند.",
+    metaConnectionsInvalidName: "نام باید بین ۱ تا ۱۰۰ نویسه باشد.",
+    metaConnectionsSaved: "اتصال ذخیره شد.",
+    metaConnectionsError: "عملیات انجام نشد.",
+    browserViewerOpen: "باز کردن مرورگر",
+    browserViewerOpenTitle: "مرورگر ورود به متا",
+    browserViewerPreparing: "در حال آماده‌سازی مرورگر...",
+    browserViewerStop: "توقف مرورگر",
+    browserViewerStopConfirm: "مرورگر این اتصال متوقف و نمایشگر آن بسته شود؟",
+    browserViewerStopped: "مرورگر متوقف شد.",
+    browserViewerClose: "بستن نمایشگر",
+    browserViewerConnecting: "در حال اتصال به مرورگر...",
+    browserViewerClosed: "نمایشگر بسته شد. مرورگر همچنان فعال است.",
+    browserViewerConnectFailed: "اتصال به مرورگر برقرار نشد.",
+    browserViewerAuthFailed: "احراز هویت نمایشگر مرورگر ناموفق بود.",
+    browserViewerUnavailable: "سرویس کنترل مرورگر در دسترس نیست.",
+    browserViewerPrepared: "مرورگر آماده شد.",
+    browserViewerReused: "مرورگر فعال قبلی دوباره استفاده شد.",
+    browserViewerCanvasLabel: "نمایشگر مرورگر متا",
+    browserViewerFocusHint: "برای تایپ در مرورگر، روی نمایشگر کلیک کنید. بستن این پنجره مرورگر را متوقف نمی‌کند.",
+    browserViewerFullscreen: "تمام‌صفحه",
+    browserViewerExitFullscreen: "خروج از تمام‌صفحه",
+    metaConnectionsVerify: "تأیید اتصال",
+    metaConnectionsVerifying: "در حال تأیید...",
+    metaConnectionsVerified: "تأیید‌شده، آماده",
+    metaConnectionsAwaitingLogin: "در انتظار ورود به متا",
+    metaConnectionsVerifyingHint: "پس از ورود به متا، دکمه‌ی تأیید اتصال را بزنید.",
+    metaConnectionsReportingTitle: "گزارش‌گیری کمپین",
+    metaConnectionsReportingRunning: "در حال اجرا",
+    metaConnectionsReportingStopped: "متوقف",
+    metaConnectionsReportingStart: "شروع گزارش‌گیری",
+    metaConnectionsReportingStop: "توقف گزارش‌گیری",
+    metaConnectionsReportingHint:
+      "گزارش‌گیری کمپین مستقل از وضعیت اتصال و تأیید است. توقف آن، ورود یا تأیید اتصال را تغییر نمی‌دهد.",
+    metaConnectionsReportingFailed: "تغییر وضعیت گزارش‌گیری ناموفق بود.",
+    browserViewerZoomIn: "بزرگ‌نمایی نمایشگر",
+    browserViewerZoomOut: "کوچک‌نمایی نمایشگر",
     adminUsersCreate: "ایجاد کاربر",
     adminUsersEmpty: "هنوز کاربری ایجاد نشده است.",
     adminUsersName: "نام",
@@ -824,6 +951,14 @@ export const DASHBOARD_STRINGS: Record<AppLanguage, DashboardStrings> = {
     auditActionAdAccountCreated: "اکانت تبلیغاتی ایجاد شد",
     auditActionAdAccountSourceUpdated: "منبع اکانت تبلیغاتی تغییر کرد",
     auditActionAdAccountStatusUpdated: "وضعیت اکانت تبلیغاتی تغییر کرد",
+    auditActionMetaConnectionCreated: "اتصال متا ایجاد شد",
+    auditActionMetaConnectionUpdated: "اتصال متا ویرایش شد",
+    auditActionMetaConnectionDisconnected: "اتصال متا قطع شد",
+    auditActionMetaConnectionVerified: "تأیید اتصال متا",
+    auditActionMetaConnectionAccountLinked: "اکانت تبلیغاتی به اتصال متا مرتبط شد",
+    auditActionMetaConnectionAccountUnlinked: "ارتباط اکانت تبلیغاتی با اتصال متا حذف شد",
+    auditActionMetaConnectionReportingStarted: "گزارش‌گیری کمپین شروع شد",
+    auditActionMetaConnectionReportingStopped: "گزارش‌گیری کمپین متوقف شد",
     auditActionCampaignAssigned: "کمپین منتسب شد",
     auditActionCampaignAssignmentChanged: "انتساب کمپین تغییر کرد",
     auditActionCampaignAssignmentDeactivated: "انتساب کمپین لغو شد",
@@ -857,6 +992,7 @@ export const DASHBOARD_STRINGS: Record<AppLanguage, DashboardStrings> = {
     navAdminOverview: "Admin Overview",
     navKpiConfig: "Client KPI Setup",
     navClients: "Clients",
+    navMetaConnections: "Meta Connections",
     navUsers: "Users",
     navPackages: "Packages",
     navAssignPackage: "Assign Package",
@@ -903,6 +1039,65 @@ export const DASHBOARD_STRINGS: Record<AppLanguage, DashboardStrings> = {
       "Define a new effective rule per metric. Rules are append-only and never changed or removed.",
     adminUsersTitle: "User Management",
     adminUsersSubtitle: "Manage application users and client access.",
+    metaConnectionsTitle: "Meta Connection Management",
+    metaConnectionsSubtitle: "Manage independent Meta login profiles and link ad accounts to them. Connection status is not verified from this page.",
+    metaConnectionsCreate: "Create connection",
+    metaConnectionsCreateTitle: "Create Meta connection",
+    metaConnectionsName: "Connection name",
+    metaConnectionsNamePlaceholder: "For example, Main business account",
+    metaConnectionsIdentity: "Meta login identity (optional)",
+    metaConnectionsIdentityPlaceholder: "A recognizable name or identifier",
+    metaConnectionsSave: "Save",
+    metaConnectionsCancel: "Cancel",
+    metaConnectionsEdit: "Edit",
+    metaConnectionsDisconnect: "Disconnect",
+    metaConnectionsDisconnected: "Disconnected",
+    metaConnectionsUnverified: "Active, unverified",
+    metaConnectionsEmpty: "No connections have been created yet.",
+    metaConnectionsLastVerified: "Last verified",
+    metaConnectionsNeverVerified: "Never verified",
+    metaConnectionsProfile: "Profile ID",
+    metaConnectionsAdAccounts: "Linked ad accounts",
+    metaConnectionsLinkAccount: "Add ad account",
+    metaConnectionsUnlinkAccount: "Remove from connection",
+    metaConnectionsNoUnassignedAccounts: "There are no unassigned ad accounts.",
+    metaConnectionsConfirmDisconnect: "Disconnect this connection? Ad accounts and campaign data will be retained.",
+    metaConnectionsInvalidName: "Name must be between 1 and 100 characters.",
+    metaConnectionsSaved: "Connection saved.",
+    metaConnectionsError: "The operation could not be completed.",
+    browserViewerOpen: "Open browser",
+    browserViewerOpenTitle: "Meta login browser",
+    browserViewerPreparing: "Preparing browser...",
+    browserViewerStop: "Stop browser",
+    browserViewerStopConfirm: "Stop this connection's browser and release its display?",
+    browserViewerStopped: "Browser stopped.",
+    browserViewerClose: "Close viewer",
+    browserViewerConnecting: "Connecting to browser...",
+    browserViewerClosed: "Viewer closed. The browser is still running.",
+    browserViewerConnectFailed: "Could not connect to the browser.",
+    browserViewerAuthFailed: "Browser viewer authentication failed.",
+    browserViewerUnavailable: "Browser control service is unavailable.",
+    browserViewerPrepared: "Browser ready.",
+    browserViewerReused: "Existing browser session reused.",
+    browserViewerCanvasLabel: "Meta browser viewer",
+    browserViewerFocusHint: "Click the viewer to type in the browser. Closing this panel does not stop the browser.",
+    browserViewerFullscreen: "Fullscreen",
+    browserViewerExitFullscreen: "Exit fullscreen",
+    metaConnectionsVerify: "Verify connection",
+    metaConnectionsVerifying: "Verifying...",
+    metaConnectionsVerified: "Verified, ready",
+    metaConnectionsAwaitingLogin: "Waiting for Meta login",
+    metaConnectionsVerifyingHint: "After signing in to Meta, press Verify connection.",
+    metaConnectionsReportingTitle: "Campaign Reporting",
+    metaConnectionsReportingRunning: "Running",
+    metaConnectionsReportingStopped: "Stopped",
+    metaConnectionsReportingStart: "Start Reporting",
+    metaConnectionsReportingStop: "Stop Reporting",
+    metaConnectionsReportingHint:
+      "Campaign Reporting is independent of the connection and verification state. Stopping it does not change the Meta login or the verification.",
+    metaConnectionsReportingFailed: "Could not change the Campaign Reporting state.",
+    browserViewerZoomIn: "Zoom in viewer",
+    browserViewerZoomOut: "Zoom out viewer",
     adminUsersCreate: "Create user",
     adminUsersEmpty: "No users have been created yet.",
     adminUsersName: "Name",
@@ -1209,6 +1404,14 @@ export const DASHBOARD_STRINGS: Record<AppLanguage, DashboardStrings> = {
     auditActionAdAccountCreated: "Ad account created",
     auditActionAdAccountSourceUpdated: "Ad account source updated",
     auditActionAdAccountStatusUpdated: "Ad account status updated",
+    auditActionMetaConnectionCreated: "Meta connection created",
+    auditActionMetaConnectionUpdated: "Meta connection updated",
+    auditActionMetaConnectionDisconnected: "Meta connection disconnected",
+    auditActionMetaConnectionVerified: "Meta connection verified",
+    auditActionMetaConnectionAccountLinked: "Ad account linked to Meta connection",
+    auditActionMetaConnectionAccountUnlinked: "Ad account unlinked from Meta connection",
+    auditActionMetaConnectionReportingStarted: "Campaign reporting started",
+    auditActionMetaConnectionReportingStopped: "Campaign reporting stopped",
     auditActionCampaignAssigned: "Campaign assigned",
     auditActionCampaignAssignmentChanged: "Campaign assignment changed",
     auditActionCampaignAssignmentDeactivated: "Campaign assignment removed",
