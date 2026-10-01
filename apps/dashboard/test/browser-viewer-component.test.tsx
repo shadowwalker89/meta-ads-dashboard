@@ -113,6 +113,18 @@ const TICKET: BrowserViewerTicket = {
   viewerExpiresAt: new Date(Date.now() + 60_000).toISOString(),
 };
 
+/**
+ * Let queued animation frames run.
+ *
+ * The viewer re-fits inside `requestAnimationFrame`, and jsdom (with
+ * `pretendToBeVisual`) delivers frames on a ~16ms timer. `settle()` waits 0ms,
+ * so it is not long enough to flush one — these tests must wait out a real
+ * frame. The extra margin makes the assertion independent of that cadence.
+ */
+async function settleFrames(): Promise<void> {
+  await settle(50);
+}
+
 function render(overrides: Partial<Parameters<typeof MetaConnectionBrowserViewer>[0]> = {}) {
   const stub = createStub();
   const onClose = overrides.onClose ?? (() => undefined);
@@ -612,16 +624,115 @@ test("viewer: fullscreen re-fits the canvas via the existing rescale mechanism",
   const { element, stub } = render();
   const harness = await mount(element);
   try {
-    await settle();
+    await settleFrames();
     const before = stub.scaleViewportWrites.length;
     await flush(() => fullscreenButton(harness).click());
-    await settle();
+    await settleFrames();
     assert.ok(
       stub.scaleViewportWrites.length > before,
       "rescale() ran on entering fullscreen"
     );
     assert.equal(stub.constructorCalls, 1, "fullscreen never reconnects the RFB client");
     assert.equal(stub.latest().disconnected, 0, "the viewer session is uninterrupted");
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Fullscreen re-fit timing
+//
+// The re-fit is deliberately deferred to an animation frame, so that the
+// measurement noVNC takes happens against settled fullscreen geometry instead
+// of racing it. These tests pin that ordering, because a synchronous call
+// passes every behavioural test in this file while still measuring the box at
+// its pre-fullscreen size — which is exactly the bug that leaves the remote
+// cursor out of step with the real pointer.
+// ---------------------------------------------------------------------------
+
+test("viewer: entering fullscreen re-fits on the next animation frame, not synchronously", async () => {
+  installFullscreenApi();
+  const { element, stub } = render();
+  const harness = await mount(element);
+  try {
+    await settleFrames();
+    const before = stub.scaleViewportWrites.length;
+
+    // Act, then settle React WITHOUT letting any animation frame run. If the
+    // re-fit were synchronous it would already have happened here.
+    await flush(() => fullscreenButton(harness).click());
+    assert.equal(
+      stub.scaleViewportWrites.length,
+      before,
+      "no re-fit happens before the frame runs — the measurement is deferred"
+    );
+
+    await settleFrames();
+    assert.ok(
+      stub.scaleViewportWrites.length > before,
+      "the deferred frame does run and re-fit"
+    );
+    assert.equal(stub.constructorCalls, 1, "still no RFB reconnect");
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("viewer: leaving fullscreen also re-fits", async () => {
+  const fs = installFullscreenApi();
+  const { element, stub } = render();
+  const harness = await mount(element);
+  try {
+    await flush(() => fullscreenButton(harness).click());
+    await settleFrames();
+    const beforeExit = stub.scaleViewportWrites.length;
+
+    await flush(() => fullscreenButton(harness).click());
+    await settleFrames();
+
+    assert.equal(fs.exited, 1, "exitFullscreen was called");
+    assert.ok(
+      stub.scaleViewportWrites.length > beforeExit,
+      "exiting fullscreen re-fits too, not only entering"
+    );
+    assert.equal(stub.constructorCalls, 1, "still no RFB reconnect");
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("viewer: a pending re-fit frame is cancelled when the viewer unmounts", async () => {
+  installFullscreenApi();
+  const { element, stub } = render();
+  const harness = await mount(element);
+  await flush(() => fullscreenButton(harness).click());
+
+  // Unmount while the frame is still pending, then let it come due. A frame
+  // that ran here would touch a session that is on its way out.
+  const before = stub.scaleViewportWrites.length;
+  await harness.cleanup();
+  await settleFrames();
+
+  assert.equal(stub.scaleViewportWrites.length, before, "the cancelled frame never ran");
+  assert.equal(stub.latest().disconnected, 1, "teardown still disconnected the client exactly once");
+});
+
+test("viewer: zoom re-fits through the same deferred path", async () => {
+  const { element, stub } = render();
+  const harness = await mount(element);
+  try {
+    await settleFrames();
+    const before = stub.scaleViewportWrites.length;
+
+    const zoomIn = harness.container.querySelector(
+      '[aria-label*="بزرگ‌نمایی"], [aria-label*="Zoom in"]'
+    ) as HTMLElement;
+    assert.ok(zoomIn, "a zoom control is rendered");
+    await flush(() => zoomIn.click());
+    await settleFrames();
+
+    assert.ok(stub.scaleViewportWrites.length > before, "zooming still re-fits");
+    assert.equal(stub.constructorCalls, 1, "zoom never reconnects the RFB client");
   } finally {
     await harness.cleanup();
   }

@@ -5,6 +5,7 @@ import { requireUser } from "@/lib/access";
 import {
   runCreateMetaConnection,
   runDisconnectMetaConnection,
+  runReconnectMetaConnection,
   runSetMetaConnectionStatus,
   runStartCampaignReporting,
   runStopCampaignReporting,
@@ -170,6 +171,24 @@ export async function stopCampaignReporting(id: string): Promise<ActionResult<{ 
   const user = await currentUser();
   if (!user) return { ok: false, error: "ابتدا وارد شوید." };
   const result = await runStopCampaignReporting(user, id);
+  if (result.ok) revalidatePath(PAGE);
+  return result.ok ? { ok: true, value: { id: result.value.id } } : result;
+}
+
+/**
+ * Reconnect a torn-down Meta connection.
+ *
+ * Same authorization shape as every other action here: authenticated via
+ * `requireUser()`, authorized by `assertCanManageMetaConnections()` inside the
+ * shared seam, connection resolved from a DB row id. It moves the lifecycle
+ * fields only (`status` and `provisioningState`) and emits one audit event — it
+ * does not verify, open or close a browser, touch a session, or change Campaign
+ * Reporting.
+ */
+export async function reconnectMetaConnection(id: string): Promise<ActionResult<{ id: string }>> {
+  const user = await currentUser();
+  if (!user) return { ok: false, error: "ابتدا وارد شوید." };
+  const result = await runReconnectMetaConnection(user, id);
   if (result.ok) revalidatePath(PAGE);
   return result.ok ? { ok: true, value: { id: result.value.id } } : result;
 }

@@ -280,3 +280,169 @@ test("reporting ui: teardown restores the environment it borrowed", () => {
   if (ORIGINAL_PROVIDER === undefined) delete process.env.DATABASE_PROVIDER;
   else process.env.DATABASE_PROVIDER = ORIGINAL_PROVIDER;
 });
+// ---------------------------------------------------------------------------
+// Disconnected connection UI
+//
+// `disconnected` is a one-way latch in the domain model, so the card must offer
+// the way out (Reconnect) and must not offer a control that is guaranteed to
+// fail server-side (Open Browser).
+// ---------------------------------------------------------------------------
+
+test("disconnected ui: renders Reconnect, hides Disconnect, and disables Open Browser", async () => {
+  const { harness } = await renderManagement(
+    [connection({ id: "down", status: "disconnected", campaignReportingEnabled: true })],
+    "en"
+  );
+  try {
+    const labels = [...harness.container.querySelectorAll("button")].map((b) =>
+      b.textContent!.trim()
+    );
+    assert.ok(labels.includes(DASHBOARD_STRINGS.en.metaConnectionsReconnect), "Reconnect is offered");
+    assert.ok(
+      !labels.includes(DASHBOARD_STRINGS.en.metaConnectionsDisconnect),
+      "Disconnect is not offered for an already-disconnected connection"
+    );
+    assert.ok(labels.includes(DASHBOARD_STRINGS.en.metaConnectionsEdit), "Edit is still available");
+
+    const open = [...harness.container.querySelectorAll("button")].find(
+      (b) => b.textContent!.trim() === DASHBOARD_STRINGS.en.browserViewerOpen
+    ) as HTMLButtonElement | undefined;
+    assert.ok(open, "the Open Browser control is still rendered");
+    assert.equal(
+      open!.disabled,
+      true,
+      "Open Browser must not be actionable — the server always refuses it while disconnected"
+    );
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("disconnected ui: a non-disconnected connection keeps its existing actions enabled", async () => {
+  const { harness } = await renderManagement(
+    [connection({ id: "live", status: "unverified" })],
+    "en"
+  );
+  try {
+    const labels = [...harness.container.querySelectorAll("button")].map((b) =>
+      b.textContent!.trim()
+    );
+    assert.ok(labels.includes(DASHBOARD_STRINGS.en.metaConnectionsDisconnect), "Disconnect is offered");
+    assert.ok(labels.includes(DASHBOARD_STRINGS.en.metaConnectionsVerify), "Verify is offered");
+    assert.ok(
+      !labels.includes(DASHBOARD_STRINGS.en.metaConnectionsReconnect),
+      "Reconnect is not offered for a live connection"
+    );
+
+    const open = [...harness.container.querySelectorAll("button")].find(
+      (b) => b.textContent!.trim() === DASHBOARD_STRINGS.en.browserViewerOpen
+    ) as HTMLButtonElement | undefined;
+    assert.ok(open, "Open Browser is rendered");
+    assert.equal(open!.disabled, false, "and remains enabled for a live connection");
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("disconnected ui: reconnect strings exist in both languages", async () => {
+  for (const lang of ["fa", "en"] as const) {
+    const t = DASHBOARD_STRINGS[lang];
+    assert.ok(t.metaConnectionsReconnect.length > 0, `${lang} has a Reconnect label`);
+    assert.ok(t.auditActionMetaConnectionReconnected.length > 0, `${lang} has a reconnect audit label`);
+  }
+  assert.notEqual(
+    DASHBOARD_STRINGS.fa.metaConnectionsReconnect,
+    DASHBOARD_STRINGS.en.metaConnectionsReconnect,
+    "the label is actually translated, not duplicated"
+  );
+});
+
+/**
+ * Reconnect is lifecycle recovery, not verification.
+ *
+ * A reconnected connection is reactivated (`status` back to `unverified`) but
+ * is deliberately parked in the human-login workflow state, so it must NOT render
+ * as Verified/Ready. If the card ever showed it as verified here, the readiness
+ * bug this guards would be visible in the UI.
+ */
+test("reconnected ui: a reactivated connection is not shown as verified before verification", async () => {
+  // Exactly the post-Reconnect row: reactivated, awaiting human login, with the
+  // historical verification timestamp still stored.
+  const reconnected = connection({
+    id: "revived",
+    status: "unverified",
+    provisioningState: "awaiting_human_login",
+    lastVerifiedAt: new Date("2026-09-10T11:12:13.000Z"),
+    campaignReportingEnabled: true,
+  });
+
+  const { harness } = await renderManagement([reconnected], "en");
+  try {
+    const text = harness.container.textContent ?? "";
+
+    // Readiness must NOT be claimed.
+    assert.ok(
+      !text.includes(DASHBOARD_STRINGS.en.metaConnectionsVerified),
+      "a reactivated connection is not labelled Verified"
+    );
+
+    // The existing workflow is offered again, which is the whole point.
+    const labels = [...harness.container.querySelectorAll("button")].map((b) =>
+      b.textContent!.trim()
+    );
+    assert.ok(
+      labels.includes(DASHBOARD_STRINGS.en.metaConnectionsVerify),
+      "Verify is available again after reconnect"
+    );
+    assert.ok(
+      labels.includes(DASHBOARD_STRINGS.en.metaConnectionsDisconnect),
+      "and so is Disconnect"
+    );
+    assert.ok(
+      !labels.includes(DASHBOARD_STRINGS.en.metaConnectionsReconnect),
+      "Reconnect is no longer offered — the connection is already reactivated"
+    );
+
+    const open = [...harness.container.querySelectorAll("button")].find(
+      (b) => b.textContent!.trim() === DASHBOARD_STRINGS.en.browserViewerOpen
+    ) as HTMLButtonElement | undefined;
+    assert.ok(open, "Open Browser is rendered");
+    assert.equal(
+      open!.disabled,
+      false,
+      "the status guard no longer blocks it, so the human can sign in again"
+    );
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("reconnected ui: the awaiting-login hint is shown, not the verified badge", async () => {
+  const reconnected = connection({
+    id: "revived-2",
+    status: "unverified",
+    provisioningState: "awaiting_human_login",
+    lastVerifiedAt: null,
+  });
+
+  const { harness } = await renderManagement([reconnected], "fa");
+  try {
+    const text = harness.container.textContent ?? "";
+    assert.ok(
+      text.includes(DASHBOARD_STRINGS.fa.metaConnectionsAwaitingLogin),
+      "the card reads as waiting for the Meta login"
+    );
+    assert.ok(
+      !text.includes(DASHBOARD_STRINGS.fa.metaConnectionsVerified),
+      "and not as verified"
+    );
+    // Campaign Reporting is untouched by a reconnect.
+    assert.equal(
+      reportingBadge(harness.container, "revived-2"),
+      DASHBOARD_STRINGS.fa.metaConnectionsReportingStopped,
+      "reporting state is independent of the lifecycle transition"
+    );
+  } finally {
+    await harness.cleanup();
+  }
+});

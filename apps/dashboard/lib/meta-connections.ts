@@ -252,3 +252,108 @@ export async function runStopCampaignReporting(
     db
   );
 }
+
+/**
+ * Reconnect a torn-down Meta connection.
+ *
+ * Disconnect is a one-way lifecycle reversal: `status` goes from `unverified`
+ * to `disconnected` and nothing else moves. This is the way back, and it is
+ * deliberately the narrowest possible transition — `status` back to the same
+ * value a freshly created connection gets.
+ *
+ * WHAT THIS DOES NOT TOUCH, and why that matters:
+ *
+ *   provisioningState      preserved — it still describes how far the human
+ *                           login got, which a reconnect does not undo.
+ *   lastVerifiedAt         preserved — it records when verification last proved
+ *                           good, and re-proving is not this action's job.
+ *   profileId              preserved — the browser profile survives, so the
+ *                           existing Meta login is still there to be reused.
+ *   campaignReportingEnabled preserved — operator intent is independent of
+ *                           connectivity and must not be silently rewritten.
+ *
+ * Reconnect is a LIFECYCLE RECOVERY, not a verification. It must therefore land
+ * the connection in the human-login workflow state, never in a ready one.
+ *
+ * It writes TWO fields, because a single one is not enough:
+ *
+ *   status             disconnected -> unverified
+ *   provisioningState  whatever it was -> awaiting_human_login
+ *
+ * The second write is the important one. Readiness is derived as
+ *
+ *     status !== "disconnected" && provisioningState === "connected"
+ *     && lastVerifiedAt !== null
+ *
+ * so flipping `status` alone would leave a connection that was verified before
+ * it was torn down looking operationally ready again — no human signed in
+ * since. Moving `provisioningState` off `connected` is what actually makes the
+ * connection not-ready, and it hands the connection to the existing human
+ * verification flow, which is what will later set `connected` and stamp a fresh
+ * `lastVerifiedAt`.
+ *
+ * WHAT THIS DOES NOT TOUCH:
+ *
+ *   lastVerifiedAt         PRESERVED — it is a historical record of when
+ *                           verification last proved good, not proof that the
+ *                           current session is good. `updateProvisioningState`
+ *                           uses COALESCE, so omitting the argument leaves it
+ *                           exactly as it was. Clearing it would lose real
+ *                           information about the connection's history.
+ *   profileId              preserved — the browser profile survives, so an
+ *                           existing Meta login can still be reused.
+ *   campaignReportingEnabled preserved — operator intent is independent of
+ *                           connectivity and must not be silently rewritten.
+ *   createdByUserId        preserved — reconnecting does not reassign authorship.
+ *
+ * So reconnecting does NOT verify, does NOT open a browser, and does NOT start
+ * reporting. It only makes the existing Verify / Open Browser actions available.
+ *
+ * ORDER IS DELIBERATE. The provisioning write goes FIRST because it is the one
+ * that removes readiness. If the process dies between the two writes:
+ *
+ *   provisioning-first  status is still "disconnected", so readiness stays
+ *                       false and the connection is merely unreachable.
+ *   status-first        status would be "unverified" with provisioningState
+ *                       still "connected" — i.e. READY, with no human login.
+ *
+ * The two calls are not atomic: the repository interface has no transaction
+ * primitive and this module has no transaction convention, so this is the
+ * strongest guarantee the current architecture allows. The ordering above means
+ * every intermediate state is fail-safe rather than fail-open.
+ *
+ * IDEMPOTENCE follows the existing convention used by Campaign Reporting
+ * Start/Stop: a connection that is not disconnected is a successful no-op with
+ * no audit entry, so the trail records real transitions rather than clicks. A
+ * failed or unauthorized call records nothing.
+ */
+export async function runReconnectMetaConnection(
+  user: Pick<User, "role" | "id">,
+  id: string,
+  db?: Db
+): Promise<ActionResult<MetaConnection>> {
+  try {
+    assertCanManageMetaConnections(user);
+    const { metaConnectionRepository } = getRepositories(db);
+    const existing = await metaConnectionRepository.findById(id);
+    if (!existing) throw new Error("اتصال متا پیدا نشد.");
+
+    if (existing.status !== "disconnected") {
+      return { ok: true, value: existing };
+    }
+
+    // (1) Readiness-removing write first. No timestamp argument, so the
+    //     historical `lastVerifiedAt` survives via COALESCE.
+    await metaConnectionRepository.updateProvisioningState(
+      id,
+      "awaiting_human_login"
+    );
+    // (2) Lifecycle write second: reactivate the connection.
+    const updated = await metaConnectionRepository.updateStatus(id, "unverified");
+
+    await getAuditService(db).recordMetaConnectionReconnected(user, updated);
+    return { ok: true, value: updated };
+  } catch (error) {
+    return { ok: false, error: errorMessage(error) };
+  }
+}

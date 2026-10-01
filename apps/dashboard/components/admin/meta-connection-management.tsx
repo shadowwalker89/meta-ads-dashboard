@@ -22,6 +22,7 @@ import {
   createMetaConnection,
   disconnectMetaConnection,
   openMetaConnectionBrowser,
+  reconnectMetaConnection,
   setMetaConnectionAdAccount,
   startCampaignReporting,
   stopCampaignReporting,
@@ -135,6 +136,22 @@ export function MetaConnectionManagement({
     setBusy(false);
     setFeedback(result.ok ? t.metaConnectionsDisconnected : result.error);
     if (result.ok) window.location.reload();
+  }
+
+  /**
+   * Reconnect a torn-down connection back to `unverified`.
+   *
+   * No confirmation and no page reload: it is the exact inverse of Disconnect,
+   * it destroys nothing, and a reload would discard every other card's UI
+   * state for no reason. Failures surface on the same status line as the rest of
+   * the screen.
+   */
+  async function reconnect(connection: MetaConnectionEntry) {
+    setBusy(true);
+    const result = await reconnectMetaConnection(connection.id);
+    setBusy(false);
+    setFeedback(result.ok ? t.metaConnectionsSaved : result.error || t.metaConnectionsError);
+    if (result.ok) router.refresh();
   }
 
   /**
@@ -394,10 +411,19 @@ export function MetaConnectionManagement({
                 )}
               </section>
               <div className="mt-auto flex flex-wrap gap-2">
+                {/*
+                  A disconnected connection has no usable Meta session, and the
+                  server refuses to open a browser for one
+                  (`meta-connection-browser.ts`). Leaving Open Browser enabled
+                  would be a control that always fails, so it is disabled and
+                  explains why rather than silently doing nothing. Everything
+                  else about this card is unchanged.
+                */}
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={busy || viewerBusyId !== null}
+                  disabled={busy || viewerBusyId !== null || connection.status === "disconnected"}
+                  title={connection.status === "disconnected" ? t.metaConnectionsVerifyingHint : undefined}
                   onClick={() => openBrowser(connection)}
                 >
                   {viewerBusyId === connection.id ? t.browserViewerPreparing : t.browserViewerOpen}
@@ -422,6 +448,25 @@ export function MetaConnectionManagement({
                       {t.metaConnectionsDisconnect}
                     </Button>
                   </>
+                )}
+                {/*
+                  Reconnect is the only way out of `disconnected`, which is a
+                  one-way latch in the domain model. It reactivates the row
+                  (`status` back to `unverified`) AND moves `provisioningState`
+                  to `awaiting_human_login` — deliberately, so a reactivated
+                  connection is never treated as verified again without a human
+                  doing it. The verification timestamp, browser profile and
+                  Campaign Reporting intent are all left exactly as they were.
+                */}
+                {connection.status === "disconnected" && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => reconnect(connection)}
+                  >
+                    {t.metaConnectionsReconnect}
+                  </Button>
                 )}
               </div>
             </article>

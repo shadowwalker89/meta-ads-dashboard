@@ -396,6 +396,7 @@ export interface DashboardStrings {
   metaConnectionsCancel: string;
   metaConnectionsEdit: string;
   metaConnectionsDisconnect: string;
+  metaConnectionsReconnect: string;
   metaConnectionsDisconnected: string;
   metaConnectionsUnverified: string;
   metaConnectionsEmpty: string;
@@ -489,6 +490,7 @@ export interface DashboardStrings {
   auditActionMetaConnectionCreated: string;
   auditActionMetaConnectionUpdated: string;
   auditActionMetaConnectionDisconnected: string;
+  auditActionMetaConnectionReconnected: string;
   auditActionMetaConnectionVerified: string;
   auditActionMetaConnectionAccountLinked: string;
   auditActionMetaConnectionAccountUnlinked: string;
@@ -595,6 +597,7 @@ export const DASHBOARD_STRINGS: Record<AppLanguage, DashboardStrings> = {
     metaConnectionsCancel: "انصراف",
     metaConnectionsEdit: "ویرایش",
     metaConnectionsDisconnect: "قطع اتصال",
+    metaConnectionsReconnect: "اتصال دوباره",
     metaConnectionsDisconnected: "قطع‌شده",
     metaConnectionsUnverified: "فعال، تأییدنشده",
     metaConnectionsEmpty: "هنوز اتصالی ایجاد نشده است.",
@@ -954,6 +957,7 @@ export const DASHBOARD_STRINGS: Record<AppLanguage, DashboardStrings> = {
     auditActionMetaConnectionCreated: "اتصال متا ایجاد شد",
     auditActionMetaConnectionUpdated: "اتصال متا ویرایش شد",
     auditActionMetaConnectionDisconnected: "اتصال متا قطع شد",
+    auditActionMetaConnectionReconnected: "اتصال متا دوباره برقرار شد",
     auditActionMetaConnectionVerified: "تأیید اتصال متا",
     auditActionMetaConnectionAccountLinked: "اکانت تبلیغاتی به اتصال متا مرتبط شد",
     auditActionMetaConnectionAccountUnlinked: "ارتباط اکانت تبلیغاتی با اتصال متا حذف شد",
@@ -1051,6 +1055,7 @@ export const DASHBOARD_STRINGS: Record<AppLanguage, DashboardStrings> = {
     metaConnectionsCancel: "Cancel",
     metaConnectionsEdit: "Edit",
     metaConnectionsDisconnect: "Disconnect",
+    metaConnectionsReconnect: "Reconnect",
     metaConnectionsDisconnected: "Disconnected",
     metaConnectionsUnverified: "Active, unverified",
     metaConnectionsEmpty: "No connections have been created yet.",
@@ -1407,6 +1412,7 @@ export const DASHBOARD_STRINGS: Record<AppLanguage, DashboardStrings> = {
     auditActionMetaConnectionCreated: "Meta connection created",
     auditActionMetaConnectionUpdated: "Meta connection updated",
     auditActionMetaConnectionDisconnected: "Meta connection disconnected",
+    auditActionMetaConnectionReconnected: "Meta connection reconnected",
     auditActionMetaConnectionVerified: "Meta connection verified",
     auditActionMetaConnectionAccountLinked: "Ad account linked to Meta connection",
     auditActionMetaConnectionAccountUnlinked: "Ad account unlinked from Meta connection",

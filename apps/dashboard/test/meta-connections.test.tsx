@@ -14,13 +14,14 @@ import {
   SqlitePackageRepository,
   SqliteUserRepository,
 } from "@repo/database";
-import type { User, UserRole } from "@repo/shared";
+import { isMetaConnectionReady, type User, type UserRole } from "@repo/shared";
 import {
   assertCanManageMetaConnections,
   canManageMetaConnections,
   getMetaConnectionManagementData,
   runCreateMetaConnection,
   runDisconnectMetaConnection,
+  runReconnectMetaConnection,
   runSetMetaConnectionStatus,
   runStartCampaignReporting,
   runStopCampaignReporting,
@@ -323,5 +324,218 @@ test("reporting: an unknown connection id is rejected for both start and stop", 
   const stop = await runStopCampaignReporting(actor(superAdmin), "does-not-exist", db);
   assert.equal(start.ok, false);
   assert.equal(stop.ok, false);
+  db.close();
+});
+
+// ---------------------------------------------------------------------------
+// Reconnect
+//
+// `disconnected` is a one-way latch in the domain model, so Reconnect is the
+// only exit. It is deliberately the narrowest possible reversal: `status` back
+// to what a freshly created connection gets, and nothing else touched.
+// ---------------------------------------------------------------------------
+
+test("reconnect: only super_admin may reconnect, and the transition is disconnected -> unverified", async () => {
+  const db = createTestDb();
+  const superAdmin = await createUser(db, "super_admin");
+  const admin = await createUser(db, "admin");
+  const client = await createUser(db, "client");
+  const created = await runCreateMetaConnection(actor(superAdmin), { name: "Cycle" }, db);
+  if (!created.ok) throw new Error(created.error);
+
+  const repo = new SqliteMetaConnectionRepository(db);
+  const audits = new SqliteAuditLogRepository(db);
+  const reconnectAudits = async () =>
+    (await audits.findByTarget("meta_connection", created.value.id, { limit: 20 })).items.filter(
+      (e) => e.action === AUDIT_ACTIONS.META_CONNECTION_RECONNECTED
+    ).length;
+
+  await repo.updateStatus(created.value.id, "disconnected");
+
+  for (const user of [admin, client]) {
+    assert.equal(
+      (await runReconnectMetaConnection(actor(user), created.value.id, db)).ok,
+      false,
+      "a non-super_admin must not be able to reconnect"
+    );
+  }
+  assert.equal(
+    (await repo.findById(created.value.id))?.status,
+    "disconnected",
+    "a refused reconnect changes nothing"
+  );
+  assert.equal(await reconnectAudits(), 0, "and audits nothing");
+
+  const reconnected = await runReconnectMetaConnection(actor(superAdmin), created.value.id, db);
+  if (!reconnected.ok) throw new Error(reconnected.error);
+  assert.equal(reconnected.value.status, "unverified", "disconnected -> unverified");
+  assert.equal(
+    reconnected.value.provisioningState,
+    "awaiting_human_login",
+    "reconnect hands the connection to the human-login workflow — it never leaves it ready"
+  );
+  assert.equal(
+    isMetaConnectionReady(reconnected.value),
+    false,
+    "REGRESSION: reconnecting alone must never make a connection operationally ready"
+  );
+  assert.equal(await reconnectAudits(), 1, "exactly one audit event after success");
+  db.close();
+});
+
+test("reconnect: reactivates but does NOT become ready, and preserves history and intent", async () => {
+  const db = createTestDb();
+  const superAdmin = await createUser(db, "super_admin");
+  const created = await runCreateMetaConnection(actor(superAdmin), { name: "Preserved" }, db);
+  if (!created.ok) throw new Error(created.error);
+
+  const repo = new SqliteMetaConnectionRepository(db);
+  const verifiedAt = new Date("2026-09-10T11:12:13.000Z");
+  await repo.updateProvisioningState(created.value.id, "connected", verifiedAt);
+  await repo.updateCampaignReporting(created.value.id, true);
+  await repo.updateStatus(created.value.id, "disconnected");
+
+  const before = await repo.findById(created.value.id);
+  if (!before) throw new Error("setup failed");
+  // Sanity: the torn-down connection was genuinely ready-to-collect just
+  // before, so "ready" is a meaningful thing to lose here.
+  assert.equal(isMetaConnectionReady({ ...before, status: "unverified" }), true);
+  assert.equal(isMetaConnectionReady(before), false, "a disconnected connection is never ready");
+
+  const reconnected = await runReconnectMetaConnection(actor(superAdmin), created.value.id, db);
+  if (!reconnected.ok) throw new Error(reconnected.error);
+
+  // Lifecycle: reactivated.
+  assert.equal(reconnected.value.status, "unverified", "status is reactivated");
+  // Readiness: NOT. Reconnect is recovery, not verification.
+  assert.equal(
+    reconnected.value.provisioningState,
+    "awaiting_human_login",
+    "provisioningState moves to the human-login workflow state, not left at connected"
+  );
+  assert.equal(
+    isMetaConnectionReady(reconnected.value),
+    false,
+    "REGRESSION: no human has signed in since the disconnect, so the connection is not ready"
+  );
+
+  // History and intent survive untouched.
+  assert.equal(
+    reconnected.value.lastVerifiedAt?.toISOString(),
+    verifiedAt.toISOString(),
+    "the historical verification timestamp is preserved — it is history, not proof"
+  );
+  assert.equal(reconnected.value.profileId, before.profileId, "profileId preserved");
+  assert.equal(
+    reconnected.value.campaignReportingEnabled,
+    true,
+    "campaignReportingEnabled preserved — operator intent is independent of connectivity"
+  );
+  assert.equal(reconnected.value.createdByUserId, before.createdByUserId, "authorship preserved");
+  assert.equal(reconnected.value.name, before.name);
+  // "Not reset to draft" is already implied by the exact assertion above; read
+  // back through the repository so the check is on stored state rather than on
+  // a value TypeScript has already narrowed.
+  const stored = await repo.findById(created.value.id);
+  assert.equal(
+    stored?.provisioningState,
+    "awaiting_human_login",
+    "the stored row is in the human-login workflow state, not draft"
+  );
+  db.close();
+});
+
+test("reconnect: only the existing verification flow can make a reconnected connection ready", async () => {
+  // The complementary guarantee: readiness is recoverable, but ONLY by a human
+  // verifying again. This is what makes the previous regression observable.
+  const db = createTestDb();
+  const superAdmin = await createUser(db, "super_admin");
+  const created = await runCreateMetaConnection(actor(superAdmin), { name: "Recovered" }, db);
+  if (!created.ok) throw new Error(created.error);
+  const repo = new SqliteMetaConnectionRepository(db);
+
+  await repo.updateProvisioningState(created.value.id, "connected", new Date());
+  await repo.updateStatus(created.value.id, "disconnected");
+
+  const reconnected = await runReconnectMetaConnection(actor(superAdmin), created.value.id, db);
+  if (!reconnected.ok) throw new Error(reconnected.error);
+  assert.equal(isMetaConnectionReady(reconnected.value), false);
+
+  // A fresh human verification — exactly what runVerifyMetaConnectionBrowser
+  // does on success — restores readiness.
+  const verified = await repo.updateProvisioningState(
+    created.value.id,
+    "connected",
+    new Date("2026-10-02T00:00:00.000Z")
+  );
+  assert.equal(
+    isMetaConnectionReady(verified),
+    true,
+    "readiness returns only after a new verification, with a new timestamp"
+  );
+  db.close();
+});
+
+test("reconnect: an unknown connection is rejected, and a repeat is an unaudited no-op", async () => {
+  const db = createTestDb();
+  const superAdmin = await createUser(db, "super_admin");
+  assert.equal((await runReconnectMetaConnection(actor(superAdmin), "does-not-exist", db)).ok, false);
+
+  const created = await runCreateMetaConnection(actor(superAdmin), { name: "Idempotent" }, db);
+  if (!created.ok) throw new Error(created.error);
+  const repo = new SqliteMetaConnectionRepository(db);
+  const audits = new SqliteAuditLogRepository(db);
+
+  // Already active: reconnecting is a successful no-op, not an error, and the
+  // trail records real transitions rather than repeated clicks.
+  const noop = await runReconnectMetaConnection(actor(superAdmin), created.value.id, db);
+  assert.equal(noop.ok, true);
+  if (noop.ok) assert.equal(noop.value.status, "unverified", "status unchanged");
+
+  await repo.updateStatus(created.value.id, "disconnected");
+  assert.equal((await runReconnectMetaConnection(actor(superAdmin), created.value.id, db)).ok, true);
+  const afterFirst = await audits.findByTarget("meta_connection", created.value.id, { limit: 20 });
+  assert.equal(
+    afterFirst.items.filter((e) => e.action === AUDIT_ACTIONS.META_CONNECTION_RECONNECTED).length,
+    1
+  );
+
+  assert.equal((await runReconnectMetaConnection(actor(superAdmin), created.value.id, db)).ok, true);
+  const afterSecond = await audits.findByTarget("meta_connection", created.value.id, { limit: 20 });
+  assert.equal(
+    afterSecond.items.filter((e) => e.action === AUDIT_ACTIONS.META_CONNECTION_RECONNECTED).length,
+    1,
+    "the repeated no-op is not audited"
+  );
+
+  const all = await audits.findByTarget("meta_connection", created.value.id, { limit: 20 });
+  assert.ok(!JSON.stringify(all.items).match(/password|cookie|token|storage.?state|vnc|grant/i));
+  db.close();
+});
+
+test("reconnect: after reconnecting, the existing verify/browser gates are available again", async () => {
+  // The point of the whole change: a torn-down connection must not be a dead
+  // end. `runSetMetaConnectionStatus` refuses a disconnected connection, so
+  // being able to link ad accounts again is the proof the latch is released.
+  const db = createTestDb();
+  const superAdmin = await createUser(db, "super_admin");
+  const created = await runCreateMetaConnection(actor(superAdmin), { name: "Live again" }, db);
+  if (!created.ok) throw new Error(created.error);
+  const repo = new SqliteMetaConnectionRepository(db);
+  const account = await createAccount(db, "Revived Client");
+
+  await repo.updateStatus(created.value.id, "disconnected");
+  assert.equal(
+    (await runSetMetaConnectionStatus(actor(superAdmin), created.value.id, account.id, "link", db)).ok,
+    false,
+    "a disconnected connection cannot take ad accounts"
+  );
+
+  await runReconnectMetaConnection(actor(superAdmin), created.value.id, db);
+  assert.equal(
+    (await runSetMetaConnectionStatus(actor(superAdmin), created.value.id, account.id, "link", db)).ok,
+    true,
+    "and can again once reconnected"
+  );
   db.close();
 });

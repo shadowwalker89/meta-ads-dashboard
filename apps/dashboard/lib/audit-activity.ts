@@ -37,6 +37,7 @@ const AUDIT_ACTION_LABEL_KEYS = {
   [AUDIT_ACTIONS.META_CONNECTION_CREATED]: "auditActionMetaConnectionCreated",
   [AUDIT_ACTIONS.META_CONNECTION_UPDATED]: "auditActionMetaConnectionUpdated",
   [AUDIT_ACTIONS.META_CONNECTION_DISCONNECTED]: "auditActionMetaConnectionDisconnected",
+  [AUDIT_ACTIONS.META_CONNECTION_RECONNECTED]: "auditActionMetaConnectionReconnected",
   [AUDIT_ACTIONS.META_CONNECTION_VERIFIED]: "auditActionMetaConnectionVerified",
   [AUDIT_ACTIONS.META_CONNECTION_AD_ACCOUNT_LINKED]: "auditActionMetaConnectionAccountLinked",
   [AUDIT_ACTIONS.META_CONNECTION_AD_ACCOUNT_UNLINKED]: "auditActionMetaConnectionAccountUnlinked",

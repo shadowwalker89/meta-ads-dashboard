@@ -50,6 +50,7 @@ export const AUDIT_ACTIONS = {
   META_CONNECTION_CREATED: "meta_connection.created",
   META_CONNECTION_UPDATED: "meta_connection.updated",
   META_CONNECTION_DISCONNECTED: "meta_connection.disconnected",
+  META_CONNECTION_RECONNECTED: "meta_connection.reconnected",
   META_CONNECTION_VERIFIED: "meta_connection.verified",
   META_CONNECTION_AD_ACCOUNT_LINKED: "meta_connection.ad_account_linked",
   META_CONNECTION_AD_ACCOUNT_UNLINKED: "meta_connection.ad_account_unlinked",
@@ -293,6 +294,27 @@ export class AuditService {
   }
 
   /**
+   * Records a Meta Connection reconnect.
+   *
+   * The counterpart to `recordMetaConnectionDisconnected`, and deliberately a
+   * separate action rather than an `updated`: an operator reconnecting a
+   * connection they previously tore down is a distinct decision that has to be
+   * visible in the trail afterwards.
+   *
+   * Records only the transition. No credential, VNC password, grant, cookie or
+   * session material is involved — none has a parameter through which it could
+   * be passed.
+   */
+  async recordMetaConnectionReconnected(
+    actor: AuditActor,
+    connection: Pick<MetaConnection, "id" | "name">
+  ): Promise<void> {
+    await this.append(actor, AUDIT_ACTIONS.META_CONNECTION_RECONNECTED, AUDIT_TARGET_TYPES.META_CONNECTION, connection.id, {
+      name: connection.name,
+    });
+  }
+
+/**
    * Records a successful Meta Connection verification.
    *
    * Deliberately records only non-sensitive facts — that it happened, which

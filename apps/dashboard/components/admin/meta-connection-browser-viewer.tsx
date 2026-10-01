@@ -139,14 +139,37 @@ export function MetaConnectionBrowserViewer({
   }, []);
 
   /**
-   * Re-fit after the zoom has changed the container size.
+   * Re-fit after the zoom or the fullscreen state has changed the container size.
    *
-   * Runs after the DOM is committed (this is a separate effect keyed on `zoom`,
-   * not a call inside the click handler), so noVNC measures the box at its new
-   * size rather than the old one.
+   * Runs after the DOM is committed (this is a separate effect keyed on `zoom`
+   * and `fullscreen`, not a call inside the click handler), so noVNC measures
+   * the box at its new size rather than the old one.
+   *
+   * WHY A FRAME, NOT A STRAIGHT CALL
+   *
+   * Entering fullscreen changes the element's size as part of a browser-owned
+   * layout transition, and `fullscreenchange` is delivered before that layout
+   * has necessarily settled. Calling `rescale()` synchronously therefore
+   * measures the box at its PRE-fullscreen size and writes a canvas size and an
+   * internal scale that no longer match the box the user is now looking at.
+   *
+   * noVNC defers exactly this work for the same reason — its own resize handler
+   * wraps the recomputation in `requestAnimationFrame`. This effect now uses
+   * the same clock instead of racing it, so the measurement and the resulting
+   * canvas size and pointer mapping all come from one settled geometry. (Both
+   * the visible frame and noVNC's pointer mapping derive from the canvas rect
+   * and the display scale, so those two staying in step is exactly what keeps
+   * the remote cursor under the real pointer.)
+   *
+   * The frame is cancelled on cleanup so a resize never lands on a torn-down
+   * session, and on a zoom/fullscreen change that happens again first.
    */
   useEffect(() => {
-    sessionRef.current?.rescale();
+    const frame = requestAnimationFrame(() => {
+      sessionRef.current?.rescale();
+    });
+
+    return () => cancelAnimationFrame(frame);
   }, [zoom, fullscreen]);
 
   /**

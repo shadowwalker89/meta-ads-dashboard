@@ -368,6 +368,28 @@ test("rescale: re-fitting is a scaleViewport round trip, not a reconnect", () =>
   );
 });
 
+test("rescale: every call re-measures, so a size change between calls is picked up", () => {
+  // Why the caller must defer rescale() to an animation frame. The toggle is
+  // not a "repaint" flag that noVNC remembers — each `scaleViewport = true`
+  // write makes it recompute from the element's CURRENT geometry. So two calls
+  // separated by a size change produce two independent measurements, and only
+  // a call made after the geometry settles reports the size the user sees.
+  const { rfb, session } = start();
+
+  session.rescale();
+  rfb.scaleViewportWrites.length = 0;
+
+  // Simulate the container having been resized (fullscreen) in between.
+  session.rescale();
+
+  assert.deepEqual(
+    rfb.scaleViewportWrites,
+    [false, true],
+    "the second call re-runs the measurement rather than replaying a cached one"
+  );
+  assert.equal(rfb.calls.constructed.length, 1, "and still opens no second socket");
+});
+
 test("rescale: after teardown it is a no-op", () => {
   const { session, rfb } = start();
   session.disconnect();
