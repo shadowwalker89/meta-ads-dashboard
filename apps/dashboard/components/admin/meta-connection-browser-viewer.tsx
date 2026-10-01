@@ -348,6 +348,50 @@ export function MetaConnectionBrowserViewer({
         honest behaviour for content that is genuinely larger than the viewport.
       */}
       <div className="flex min-h-0 flex-1 flex-col items-stretch overflow-auto">
+        {/*
+          CURSOR VISIBILITY WHILE FULLSCREEN
+
+          In normal mode the remote cursor is drawn by noVNC's fallback
+          cursor: a separate `position: fixed` canvas appended to
+          `document.body` (noVNC `core/util/cursor.js`), which stacks above
+          this Radix Sheet because it carries `z-index: 65535`.
+
+          Entering fullscreen changes that. `requestFullscreen()` promotes this
+          viewer's root to the browser's TOP LAYER, which paints above every
+          node in the document — including that body-level cursor canvas,
+          whatever its z-index. The remote cursor therefore disappears on
+          screen, while noVNC's inline `cursor: none` on the RFB canvas
+          suppresses the browser's own arrow at the same time, so neither cursor
+          is visible. Pointer input is unaffected throughout: mouse handling is
+          bound to the RFB canvas, which IS inside the fullscreen subtree, so
+          hover and clicks keep reaching the remote browser. That is exactly the
+          "the page reacts but there is no cursor" symptom.
+
+          The fix is deliberately the smallest one that keeps real Fullscreen
+          behaviour. While fullscreen is active we force a visible native cursor
+          on the RFB canvas, so the pointer is always visible and still tracks
+          the real mouse. Trade-off, accepted knowingly: the native arrow does
+          not reproduce every remote cursor shape that the noVNC-rendered one
+          would in normal mode. That is preferable to relocating noVNC's
+          cursor canvas or reaching into its internals.
+
+          Two details that matter for this to actually work:
+
+          1. PRECEDENCE. noVNC writes `cursor: none` as an INLINE style on the
+             canvas. An inline declaration beats any ordinary stylesheet rule,
+             however specific, so a plain `cursor-default` class would silently
+             do nothing. `!important` in a stylesheet is what outranks it, hence
+             `cursor-default!` — the trailing `!` is required, not stylistic.
+
+          2. DESCENDANT, NOT CHILD. noVNC wraps the canvas in its own
+             `display:flex` container and appends THAT to our target
+             (`core/rfb.js`: `_screen.appendChild(_canvas)` then
+             `_target.appendChild(_screen)`). The canvas is therefore a
+             grandchild here, so the selector uses `_` (a descendant combinator)
+             rather than `>`. The `&>canvas` utilities above this note predate
+             that nesting and do not match the canvas; they are left untouched
+             because correcting them is outside this change.
+        */}
         <div
           dir="ltr"
           className="relative aspect-[8/5] w-full shrink-0 overflow-hidden rounded-md border bg-black"
@@ -358,7 +402,13 @@ export function MetaConnectionBrowserViewer({
             data-slot="browser-viewer-screen"
             tabIndex={state === "connected" ? 0 : -1}
             aria-label={t.browserViewerCanvasLabel}
-            className="absolute inset-0 [&>canvas]:mx-auto [&>canvas]:block [&>canvas]:max-h-full [&>canvas]:max-w-full"
+            className={[
+              "absolute inset-0 [&>canvas]:mx-auto [&>canvas]:block [&>canvas]:max-h-full [&>canvas]:max-w-full",
+              // CURSOR VISIBILITY IN FULLSCREEN — see the long note below.
+              // Applied conditionally rather than via a data attribute so the
+              // override exists only while fullscreen is genuinely active.
+              fullscreen ? "[&_canvas]:cursor-default!" : "",
+            ].join(" ")}
           />
           {state !== "connected" && (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-6 text-center">

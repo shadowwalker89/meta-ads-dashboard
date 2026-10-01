@@ -738,6 +738,106 @@ test("viewer: zoom re-fits through the same deferred path", async () => {
   }
 });
 
+// ---------------------------------------------------------------------------
+// Cursor visibility in fullscreen
+//
+// The remote cursor is a noVNC-owned canvas appended to `document.body`, so
+// the Fullscreen top layer paints over it. The viewer therefore forces a native
+// cursor on the RFB canvas ONLY while fullscreen is active.
+//
+// These assert the mechanism the component actually uses — the override is a
+// `cursor-default!` descendant utility on the screen element — and nothing
+// about unrelated styling. jsdom cannot render a cursor, so the strongest
+// meaningful assertion available here is that the override is present exactly
+// when fullscreen is, and that the Tailwind selector can outrank noVNC's inline
+// `cursor: none` (which is why the trailing `!` is load-bearing).
+// ---------------------------------------------------------------------------
+
+/** The rule that must beat noVNC's inline `cursor: none` on the RFB canvas. */
+const FULLSCREEN_CURSOR_OVERRIDE = "[&_canvas]:cursor-default!";
+
+function screenEl(harness: { container: HTMLElement }): HTMLElement {
+  const screen = harness.container.querySelector<HTMLElement>(
+    '[data-slot="browser-viewer-screen"]'
+  );
+  assert.ok(screen, "the RFB mount element is present");
+  return screen;
+}
+
+test("viewer: the fullscreen cursor override is applied only while fullscreen", async () => {
+  installFullscreenApi();
+  const { element } = render();
+  const harness = await mount(element);
+  try {
+    await settleFrames();
+
+    assert.ok(
+      !screenEl(harness).className.includes(FULLSCREEN_CURSOR_OVERRIDE),
+      "normal mode leaves noVNC's own cursor behaviour alone"
+    );
+
+    await flush(() => fullscreenButton(harness).click());
+    await settleFrames();
+
+    assert.ok(
+      screenEl(harness).className.includes(FULLSCREEN_CURSOR_OVERRIDE),
+      "fullscreen forces a visible native cursor on the RFB canvas"
+    );
+    assert.ok(
+      screenEl(harness).className.includes("!"),
+      "the override must be !important — noVNC sets `cursor: none` inline, which beats any ordinary rule"
+    );
+    // Descendant combinator, not child: noVNC wraps the canvas in its own
+    // container, so `&>canvas` would never match it.
+    assert.ok(
+      screenEl(harness).className.includes("[&_canvas]"),
+      "the selector is a descendant combinator because the canvas is a grandchild"
+    );
+
+    await flush(() => fullscreenButton(harness).click());
+    await settleFrames();
+
+    assert.ok(
+      !screenEl(harness).className.includes(FULLSCREEN_CURSOR_OVERRIDE),
+      "leaving fullscreen removes the override again"
+    );
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("viewer: the cursor override does not disturb anything else about fullscreen", async () => {
+  installFullscreenApi();
+  const { element, stub } = render();
+  const harness = await mount(element);
+  try {
+    await settleFrames();
+    const screenBefore = screenEl(harness).className;
+
+    await flush(() => fullscreenButton(harness).click());
+    await settleFrames();
+
+    // Only the cursor utility is added — the rest of the element is untouched,
+    // so nothing about sizing, zoom or scaling can have changed.
+    const added = screenEl(harness)
+      .className.split(" ")
+      .filter((c) => c.length > 0 && !screenBefore.split(" ").includes(c));
+    assert.deepEqual(added, [FULLSCREEN_CURSOR_OVERRIDE], "exactly one class is added, and it is the cursor override");
+
+    // The committed deferred rescale still runs, and still without reconnecting.
+    assert.ok(stub.scaleViewportWrites.length > 0, "the rAF rescale still happens");
+    assert.equal(stub.constructorCalls, 1, "no RFB reconnect");
+    assert.equal(stub.latest().disconnected, 0, "the session is uninterrupted");
+    assert.equal(
+      fullscreenButton(harness).getAttribute("aria-pressed"),
+      "true",
+      "fullscreen ARIA state is unchanged"
+    );
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 test("viewer: a refused fullscreen request leaves the viewer working", async () => {
   const fs = installFullscreenApi();
   fs.reject = true;
