@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import type { BrowserContext } from "playwright";
 import { BROWSER_CONTROL_GRANT_HEADER, BROWSER_CONTROL_ROUTES } from "@repo/shared";
 import type { BrowserControlRuntime } from "./browser-control-runtime.js";
 import type { BrowserControlService } from "./browser-control.js";
@@ -7,6 +8,12 @@ import type { BrowserControlAuthenticator } from "./browser-control-service-auth
 import type { BrowserControlConfig } from "./browser-control-config.js";
 import type { ConnectionVerifier } from "./connection-verifier.js";
 import type { SessionHandoffStore } from "./session-handoff.js";
+import type { RawCampaignMetrics } from "./raw-campaign-metrics.js";
+import {
+  collectAdAccountOnContext,
+  type AdAccountCollectionTarget,
+} from "./ad-account-collection.js";
+import { getCollectorConfig } from "./config.js";
 import {
   silentBrowserControlLogger,
   type BrowserControlLogger,
@@ -54,7 +61,10 @@ export type { BrowserControlLogger } from "./browser-control-logging.js";
 export type BrowserControlHttpStatus = 400 | 401 | 403 | 404 | 409 | 500;
 
 export interface BrowserControlServerDeps {
-  readonly runtime: Pick<BrowserControlRuntime, "prepare" | "close" | "verifyConnection">;
+  readonly runtime: Pick<
+    BrowserControlRuntime,
+    "prepare" | "close" | "verifyConnection" | "collectFromConnection" | "getStatus"
+  >;
   /**
    * Server-side verification. Optional so a deployment that does not need it
    * can omit it; when absent the /verify route reports that verification is
@@ -73,6 +83,11 @@ export interface BrowserControlServerDeps {
   readonly logger?: BrowserControlLogger;
   /** Max accepted request body. Small: the only body is a connection id. */
   readonly maxBodyBytes?: number;
+  /**
+   * Ceiling on one /collect request. Defaults to 120s; overridable only by the
+   * composition root (tests), never by a client.
+   */
+  readonly collectTimeoutMs?: number;
 }
 
 const DEFAULT_MAX_BODY_BYTES = 4 * 1024;
@@ -87,16 +102,85 @@ const ERROR_CODES = {
   internal: "internal_error",
   notFound: "not_found",
   methodNotAllowed: "method_not_allowed",
+  /**
+   * /collect only. Distinct from `invalidState`, which reports that the OWNER
+   * cannot accept work at all: these three report that this particular
+   * collection could not run, and are separated so an operator can tell "open
+   * the browser first" from "another run is already going" from "the export
+   * itself broke".
+   */
+  sessionNotReady: "session_not_ready",
+  collectionInProgress: "collection_in_progress",
+  collectionFailed: "collection_failed",
 } as const;
 
 const MAX_CONNECTION_ID_LENGTH = 128;
 const CONNECTION_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * Digits only, which is the shape of every Meta ad account id (`act=` query
+ * parameter). Deliberately digits-only rather than a permissive
+ * alphanumeric/URL-safe class: this value is concatenated into a report URL, so
+ * the narrowest pattern that still admits every real id is the safest one. It
+ * is validated here, server-side, and is never used for anything except that URL
+ * template — it selects no browser, no display and no profile directory.
+ */
+const META_AD_ACCOUNT_ID_PATTERN = /^[0-9]{1,32}$/;
+const MAX_META_AD_ACCOUNT_ID_LENGTH = 32;
+
+/**
+ * Default ceiling on one collection, covering navigation, the login check, the
+ * Quick Export download and the CSV parse.
+ *
+ * The navigation budget alone defaults to 90s (`COLLECTOR_NAVIGATION_TIMEOUT_MS`
+ * — Meta's Comet UI is heavy on a small VPS), so this is that budget plus
+ * headroom for the export itself rather than an independent guess.
+ *
+ * This is a ceiling on how long the HTTP REQUEST is allowed to occupy the
+ * listener, not a cancellation: the collection itself runs inside
+ * `collectAdAccountOnContext`, which owns its page and closes it in its own
+ * `finally`. When this deadline fires first the response is already sent, and
+ * that inner `finally` still closes the collector page as soon as the underlying
+ * work settles. The human's own pages are never involved either way.
+ *
+ * Overridable per server only so a test can assert the deadline without waiting
+ * two minutes for it. It is never client-controlled: there is no request field
+ * that reaches it.
+ */
+const DEFAULT_COLLECT_TIMEOUT_MS = 120_000;
+
+/**
+ * Sentinel rejection for the collection deadline.
+ *
+ * A unique Symbol, not an Error subclass, so the timeout is recognised by
+ * IDENTITY (`error === COLLECT_TIMEOUT`) and can never be confused with a real
+ * failure that happens to mention timing. It carries no message precisely
+ * because nothing may read one: the caller maps it to a fixed code and the
+ * response never echoes it.
+ */
+const COLLECT_TIMEOUT = Symbol("collect_timeout");
 
 export class BrowserControlHttpServer {
   private readonly deps: BrowserControlServerDeps;
   private readonly logger: BrowserControlLogger;
   private readonly server: Server;
   private listening = false;
+
+  /**
+   * Connection ids with a collection in flight.
+   *
+   * Scoped per connection rather than globally: two different connections are
+   * two different browsers and genuinely can run at once, and nothing in the
+   * collection is shared between them. What must never happen is a SECOND
+   * collection against the SAME context — they would race over one Ads Manager
+   * tab and one export download, and the loser's rows would be whatever it last
+   * managed to read. A Set keyed by the grant-authorized connection id makes
+   * that a clean 409 instead of a silent data race.
+   *
+   * Entries are always released in a `finally`, so a failed or timed-out
+   * collection cannot wedge a connection permanently.
+   */
+  private readonly activeCollections = new Set<string>();
 
   constructor(deps: BrowserControlServerDeps) {
     this.deps = deps;
@@ -204,6 +288,9 @@ export class BrowserControlHttpServer {
     }
     if (path === BROWSER_CONTROL_ROUTES.verify) {
       return this.handleVerify(request, response, url);
+    }
+    if (path === BROWSER_CONTROL_ROUTES.collect) {
+      return this.handleCollect(request, response, url);
     }
     return sendJson(response, 404, { error: { code: ERROR_CODES.notFound } });
   }
@@ -380,6 +467,165 @@ export class BrowserControlHttpServer {
   }
 
   /**
+   * Collect one ad account's campaign metrics using an ALREADY OPEN human
+   * browser session for an authorized connection.
+   *
+   * This is the route that removes the Collector's own browser. Collection runs
+   * on a page opened inside the context the human signed in to, so a single
+   * manual Meta login serves both the viewer and unattended collection, and no
+   * session material is ever copied out of Browser Control.
+   *
+   * What this route deliberately does NOT do:
+   *
+   *   - It does not accept a URL, host, port, display or profile directory. The
+   *     report URL is built server-side from a hardcoded Ads Manager base and
+   *     the validated `metaAdAccountId`, and the browser is resolved entirely
+   *     from the grant-authorized connection id.
+   *   - It does not navigate or touch the human's existing pages. The collection
+   *     opens its OWN page (`collectAdAccountOnContext` calls `newPage()`) and
+   *     closes only that page, in its own `finally`.
+   *   - It does not close the context. The browser is borrowed for the duration
+   *     of one call and the human keeps every tab they had.
+   *   - It does not parse anything into domain numbers. The rows come back as
+   *     `RawCampaignMetrics`, exactly as the Collector Provider contract
+   *     defines them; turning raw UI strings into metrics is the orchestrator's
+   *     job, not a transport's.
+   *
+   * The response carries campaign ROWS, never HTML, cookies or session state.
+   * Failures return a fixed code and nothing else: `collectAdAccountOnContext`
+   * throws messages containing a Meta connection id, and those must not cross
+   * this boundary any more than a password would. The message is logged
+   * server-side instead, where an operator can act on it.
+   */
+  private async handleCollect(
+    request: IncomingMessage,
+    response: ServerResponse,
+    url: URL
+  ): Promise<void> {
+    if (request.method !== "POST") {
+      return sendJson(response, 405, { error: { code: ERROR_CODES.methodNotAllowed } });
+    }
+    // No query string is read on this route. A collection is a POST with a
+    // body; anything in the URL is a client that has misunderstood the
+    // contract, and it is refused rather than ignored.
+    if (url.search !== "") {
+      return sendJson(response, 400, { error: { code: ERROR_CODES.malformedRequest } });
+    }
+
+    const authorized = await this.authenticate(request, response);
+    if (!authorized) return;
+
+    const body = await this.readJsonBody(request, response);
+    if (!body) return;
+    const parsed = extractCollectBody(body);
+    if (!parsed) {
+      return sendJson(response, 400, { error: { code: ERROR_CODES.malformedRequest } });
+    }
+    // As on /prepare and /verify, the SIGNED GRANT is the authority. A body
+    // naming a different connection than the grant authorizes is a refusal,
+    // never resolved in favour of either value.
+    if (parsed.connectionId !== authorized) {
+      this.logger.warn("browser control collect subject mismatch");
+      return sendJson(response, 403, { error: { code: ERROR_CODES.forbidden } });
+    }
+
+    const { connectionId, metaAdAccountId } = parsed;
+
+    // Claim the connection BEFORE any awaiting, so two concurrent requests for
+    // the same context cannot both pass this check.
+    if (this.activeCollections.has(connectionId)) {
+      return sendJson(response, 409, {
+        error: { code: ERROR_CODES.collectionInProgress },
+      });
+    }
+    this.activeCollections.add(connectionId);
+
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const config = getCollectorConfig();
+
+      // The collection callback is fixed server-side code assembled right here.
+      // Nothing in it comes from the request except the two already-validated
+      // identifiers, and neither chooses a browser.
+      const run = (context: BrowserContext): Promise<RawCampaignMetrics[]> => {
+        const target: AdAccountCollectionTarget = {
+          // Browser Control serves the CONNECTION, not the internal ad account
+          // row it will later be stored against, so it has no internal id and
+          // the profile directory is never named. Both fields are used for log
+          // correlation and the report URL only. The connection id is taken
+          // from the GRANT, never from the body, so a failure message can never
+          // name a connection the caller was not authorized for.
+          id: metaAdAccountId,
+          metaAdAccountId,
+          metaConnectionId: connectionId,
+        };
+        return collectAdAccountOnContext(context, target, {
+          buildReportUrl: config.adAccountReportUrl,
+          navigationTimeoutMs: config.navigationTimeoutMs,
+        });
+      };
+
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(COLLECT_TIMEOUT),
+          this.deps.collectTimeoutMs ?? DEFAULT_COLLECT_TIMEOUT_MS
+        );
+      });
+
+      let rows: RawCampaignMetrics[];
+      try {
+        rows = await Promise.race([
+          this.deps.runtime.collectFromConnection(connectionId, run),
+          timeout,
+        ]);
+      } catch (error) {
+        if (error === COLLECT_TIMEOUT) {
+          this.logger.error("browser control collect timed out", { operation: "collect" });
+          return sendJson(response, 504, {
+            error: { code: ERROR_CODES.collectionFailed },
+          });
+        }
+        // "No session" is classified by OBSERVABLE STATE, not by matching the
+        // message the host threw. If the connection is not ready right now, then
+        // whatever the failure was, it was a collection without a browser to run
+        // in — and that is the one problem an operator can always fix by opening
+        // the browser. Asking `getStatus` also closes the race the other way
+        // round: a session that disappeared between prepare and collect reports
+        // honestly instead of as a mysterious export failure.
+        //
+        // Deliberately NOT a substring match on the error, which is how internal
+        // detail leaks (see failRuntime), and which would break silently the day
+        // someone reworded the host's message.
+        if (this.deps.runtime.getStatus(connectionId) !== "ready") {
+          return sendJson(response, 409, {
+            error: { code: ERROR_CODES.sessionNotReady },
+          });
+        }
+        this.logger.error("browser control collect failed", {
+          operation: "collect",
+          reason: error instanceof Error ? error.name : "unknown",
+        });
+        return sendJson(response, 500, {
+          error: { code: ERROR_CODES.collectionFailed },
+        });
+      }
+
+      this.logger.info("browser control collected connection", { rows: rows.length });
+      return sendJson(response, 200, {
+        connectionId,
+        metaAdAccountId,
+        rows,
+      });
+    } finally {
+      if (timer) clearTimeout(timer);
+      // Released in `finally` on every path — success, refusal, timeout and
+      // thrown handler alike — so a failed collection cannot leave a connection
+      // permanently uncollectable.
+      this.activeCollections.delete(connectionId);
+    }
+  }
+
+  /**
    * Verify the service grant and return the connection it authorizes.
    *
    * Writes the response itself on failure and returns null, so every route
@@ -488,6 +734,55 @@ function extractConnectionId(body: Record<string, unknown>): string | null {
   if (typeof value !== "string") return null;
   if (value.length > MAX_CONNECTION_ID_LENGTH) return null;
   return CONNECTION_ID_PATTERN.test(value) ? value : null;
+}
+
+/** A validated /collect request body. */
+interface CollectBody {
+  readonly connectionId: string;
+  readonly metaAdAccountId: string;
+}
+
+/**
+ * Strict validation for the /collect body, with the SAME discipline as
+ * `extractConnectionId` and deliberately kept separate from it.
+ *
+ * A separate function rather than an extension, because `extractConnectionId` is
+ * the validation for the two routes whose ONLY field is a connection id, and its
+ * single-key allowlist is what makes "this route takes exactly one field"
+ * checkable. Loosening it to also accept `metaAdAccountId` would quietly widen
+ * /prepare and /close as well, and those routes have no business accepting an ad
+ * account id at all. Two functions, each with its own visible allowlist, keeps
+ * every route's accepted shape reviewable in one place.
+ *
+ * Unknown keys are REJECTED, for the same reason: it makes "this route accepts
+ * no client-chosen backend parameter" a property of the code rather than a
+ * promise. Adding `host`, `port`, `display` or `url` here would require editing
+ * this function first, which makes it a visible, reviewable change.
+ *
+ * `metaAdAccountId` is digits-only and length-bounded. It selects nothing: it
+ * cannot choose a browser, a display or a profile. Its single use is as the
+ * `act=` parameter of a server-built Ads Manager URL, so the narrowest pattern
+ * that still admits every real Meta account id is also the safest one.
+ */
+function extractCollectBody(body: Record<string, unknown>): CollectBody | null {
+  const keys = Object.keys(body);
+  if (
+    keys.length !== 2 ||
+    !keys.includes("connectionId") ||
+    !keys.includes("metaAdAccountId")
+  ) {
+    return null;
+  }
+  const connectionId = extractConnectionId({ connectionId: body.connectionId });
+  if (!connectionId) return null;
+
+  const metaAdAccountId = body.metaAdAccountId;
+  if (typeof metaAdAccountId !== "string") return null;
+  if (metaAdAccountId.length === 0) return null;
+  if (metaAdAccountId.length > MAX_META_AD_ACCOUNT_ID_LENGTH) return null;
+  if (!META_AD_ACCOUNT_ID_PATTERN.test(metaAdAccountId)) return null;
+
+  return { connectionId, metaAdAccountId };
 }
 
 function sendJson(

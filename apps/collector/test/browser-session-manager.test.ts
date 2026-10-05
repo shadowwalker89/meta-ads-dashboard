@@ -9,11 +9,24 @@ import {
 interface FakeContext {
   closeCalls: number;
   closeError: Error | null;
+  newPageCalls: number;
+  pageCloseCalls: number;
 }
 
 function fakeContext(): { context: BrowserContext; state: FakeContext } {
-  const state: FakeContext = { closeCalls: 0, closeError: null };
+  const state: FakeContext = {
+    closeCalls: 0,
+    closeError: null,
+    newPageCalls: 0,
+    pageCloseCalls: 0,
+  };
   const context = {
+    // Enough of a page for a collection callback to open one and release it,
+    // which is exactly the pattern the real operation uses.
+    newPage: async () => {
+      state.newPageCalls += 1;
+      return { close: async () => { state.pageCloseCalls += 1; } };
+    },
     close: async () => {
       state.closeCalls += 1;
       if (state.closeError) throw state.closeError;
@@ -419,4 +432,114 @@ test("the default navigation opens a page when the context has none", async () =
 
   assert.equal(await manager.prepare("connection-A", { mode: "human" }), "ready");
   assert.equal(newPageCalls.count, 1, "opens a tab only when the context has none");
+});
+
+// ---------------------------------------------------------------------------
+// collectFromConnection — borrowing the human's authenticated context
+// ---------------------------------------------------------------------------
+
+test("collectFromConnection lends the ready session's context to the callback", async () => {
+  const { manager, launched } = managerHarness();
+  assert.equal(await manager.prepare("connection-A", { mode: "human" }), "ready");
+
+  const seen: BrowserContext[] = [];
+  const result = await manager.collectFromConnection("connection-A", async (context) => {
+    seen.push(context);
+    return ["row"];
+  });
+
+  assert.deepEqual(result, ["row"]);
+  assert.equal(seen.length, 1);
+  assert.equal(
+    seen[0],
+    launched[0].fake.context,
+    "the callback must receive the very context the human signed in to"
+  );
+  assert.deepEqual(launched.length, 1, "collection must never launch a second browser");
+});
+
+test("collectFromConnection returns whatever the callback returns", async () => {
+  const { manager } = managerHarness();
+  await manager.prepare("connection-A", { mode: "human" });
+
+  const rows = await manager.collectFromConnection("connection-A", async () => [
+    { scrapedLabel: "Campaign A" },
+  ]);
+  assert.deepEqual(rows, [{ scrapedLabel: "Campaign A" }]);
+
+  const empty = await manager.collectFromConnection("connection-A", async () => []);
+  assert.deepEqual(empty, []);
+});
+
+test("collectFromConnection throws rather than returning empty for an unknown connection", async () => {
+  const { manager } = managerHarness();
+  await assert.rejects(
+    () => manager.collectFromConnection("connection-A", async () => []),
+    /No active browser session/,
+    "[] would be indistinguishable from a genuinely empty account"
+  );
+});
+
+test("collectFromConnection throws once the session is closed", async () => {
+  const { manager } = managerHarness();
+  await manager.prepare("connection-A", { mode: "human" });
+  assert.equal(manager.getStatus("connection-A"), "ready");
+
+  await manager.close("connection-A");
+  assert.equal(manager.getStatus("connection-A"), "stopped");
+
+  await assert.rejects(
+    () => manager.collectFromConnection("connection-A", async () => []),
+    /No active browser session/
+  );
+});
+
+test("collectFromConnection propagates a collection failure to the caller", async () => {
+  const { manager } = managerHarness();
+  await manager.prepare("connection-A", { mode: "human" });
+
+  await assert.rejects(
+    () =>
+      manager.collectFromConnection("connection-A", async () => {
+        throw new Error("export timed out");
+      }),
+    /export timed out/
+  );
+  assert.equal(
+    manager.getStatus("connection-A"),
+    "ready",
+    "a failed collection must not disturb the human's session"
+  );
+});
+
+test("collectFromConnection validates the connection identifier", async () => {
+  const { manager } = managerHarness();
+  for (const bad of ["../escape", "a/b", ""]) {
+    // Rejects rather than throws: the method is async, and the guard it relies
+    // on (`getSession` -> `validateConnectionId`) runs inside that promise.
+    await assert.rejects(
+      () => manager.collectFromConnection(bad, async () => []),
+      /Invalid connection profile identifier/,
+      `must reject ${JSON.stringify(bad)}`
+    );
+  }
+});
+
+test("collectFromConnection never closes the context it lent", async () => {
+  const { manager, launched } = managerHarness();
+  await manager.prepare("connection-A", { mode: "human" });
+
+  await manager.collectFromConnection("connection-A", async (context) => {
+    // A real collection opens and closes its OWN page. Asserting here that the
+    // context survives is the point: the human keeps every tab they had.
+    const page = await context.newPage();
+    await page.close();
+    return [];
+  });
+
+  const state = launched[0].fake.state;
+  assert.equal(state.newPageCalls, 1, "the callback opened its own page");
+  assert.equal(state.pageCloseCalls, 1, "and closed exactly that page");
+  assert.equal(state.closeCalls, 0, "the borrowed context must stay open");
+  assert.equal(manager.getStatus("connection-A"), "ready");
 });

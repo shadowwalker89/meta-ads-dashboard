@@ -300,3 +300,137 @@ test("the real BrowserSessionManager satisfies the port and is driven through th
   assert.equal(manager.getStatus("connection-a"), "stopped");
   assert.deepEqual(displayEvents, ["start:connection-a", "close:connection-a"]);
 });
+
+// ---------------------------------------------------------------------------
+// collectFromConnection / getStatus — the collection seam
+// ---------------------------------------------------------------------------
+
+test("collectFromConnection delegates to the host and returns its result", async () => {
+  const { runtime, fake } = runtimeHarness();
+  // This fake host deliberately does NOT implement collectFromConnection, so the
+  // "unsupported host" path is exercised first and proven distinct.
+  await runtime.start();
+
+  await assert.rejects(
+    () => runtime.collectFromConnection("connection-a", async () => []),
+    /cannot collect connections/,
+    "a host that cannot collect must say so rather than silently no-op"
+  );
+
+  const borrowed: BrowserContext[] = [];
+  const hostWithCollection: BrowserSessionHost = {
+    ...fake.host,
+    collectFromConnection: async <T>(
+      connectionId: string,
+      run: (context: BrowserContext) => Promise<T>
+    ): Promise<T> => {
+      assert.equal(connectionId, "connection-a");
+      const context = { tag: "human-context" } as unknown as BrowserContext;
+      borrowed.push(context);
+      return run(context);
+    },
+  };
+  const withCollection = new BrowserControlRuntime({
+    createSessionHost: () => hostWithCollection,
+  });
+  await withCollection.start();
+
+  const rows = await withCollection.collectFromConnection("connection-a", async (context) => [
+    context === borrowed[0] ? "used-the-borrowed-context" : "wrong-context",
+  ]);
+  assert.deepEqual(rows, ["used-the-borrowed-context"]);
+  assert.equal(borrowed.length, 1);
+});
+
+test("collectFromConnection propagates a host failure unchanged", async () => {
+  const host: BrowserSessionHost = {
+    prepare: async () => "ready",
+    getStatus: () => "stopped",
+    close: async () => undefined,
+    closeAll: async () => undefined,
+    shutdown: async () => undefined,
+    collectFromConnection: async <T>(): Promise<T> => {
+      throw new Error("No active browser session for this connection");
+    },
+  };
+  const runtime = new BrowserControlRuntime({ createSessionHost: () => host });
+  await runtime.start();
+
+  await assert.rejects(
+    () => runtime.collectFromConnection("connection-a", async () => []),
+    /No active browser session/,
+    "the host's own vocabulary reaches the transport unchanged"
+  );
+});
+
+test("getStatus reports the host's status and refuses lifecycle calls outside a run", async () => {
+  const { runtime, fake } = runtimeHarness();
+
+  // getStatus is synchronous, so it throws rather than rejecting.
+  assert.throws(() => runtime.getStatus("connection-a"), /has not been started/);
+  assert.deepEqual(fake.statuses.size, 0, "getStatus must not prepare anything");
+
+  await runtime.start();
+  assert.equal(runtime.getStatus("connection-a"), "stopped");
+  await runtime.prepare("connection-a");
+  assert.equal(runtime.getStatus("connection-a"), "ready");
+
+  await runtime.shutdown();
+  assert.throws(
+    () => runtime.getStatus("connection-a"),
+    /has shut down/,
+    "a stopped owner answers nothing"
+  );
+});
+
+test("the real BrowserSessionManager lends its signed-in context through the runtime", async () => {
+  const manager = new BrowserSessionManager("/collector/profiles", {
+    launchPersistentContext: async () =>
+      ({
+        pages: () => [{ url: () => "https://www.facebook.com/" }],
+        newPage: async () => ({ close: async () => undefined }),
+        close: async () => undefined,
+      }) as unknown as BrowserContext,
+    remoteDisplays: {
+      start: async () => undefined,
+      getEnvironment: () => ({ DISPLAY: ":100", XAUTHORITY: "/internal/Xauthority" }),
+      getWebSocketEndpoint: () => ({ host: "127.0.0.1", port: 7100 }),
+      getViewCredentials: () => ({ vncPassword: "test-only-vnc-password" }),
+      close: async () => undefined,
+      closeAll: async () => undefined,
+    },
+    ensureDirectory: () => undefined,
+  });
+
+  const host: BrowserSessionHost = manager;
+  const runtime = new BrowserControlRuntime({ createSessionHost: () => host });
+  await runtime.start();
+
+  // Before prepare there is no browser to borrow, and the runtime says so
+  // instead of quietly creating one.
+  await assert.rejects(
+    () => runtime.collectFromConnection("connection-a", async () => []),
+    /No active browser session/
+  );
+
+  await runtime.prepare("connection-a");
+  assert.equal(runtime.getStatus("connection-a"), "ready");
+
+  const observed: string[] = [];
+  const rows = await runtime.collectFromConnection("connection-a", async (context) => {
+    observed.push(...context.pages().map((page) => page.url()));
+    const page = await context.newPage();
+    await page.close();
+    return [{ scrapedLabel: "Campaign A" }];
+  });
+
+  assert.deepEqual(rows, [{ scrapedLabel: "Campaign A" }]);
+  assert.deepEqual(
+    observed,
+    ["https://www.facebook.com/"],
+    "the human's own page is visible and untouched"
+  );
+  assert.equal(runtime.getStatus("connection-a"), "ready", "the session outlives the collection");
+
+  await runtime.shutdown();
+});

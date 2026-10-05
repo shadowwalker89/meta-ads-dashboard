@@ -114,6 +114,33 @@ export interface BrowserSessionHost {
     connectionId: string,
     inspect: (context: BrowserContext) => Promise<T>
   ): Promise<T>;
+  /**
+   * Runs a server-side collection against the live, human-signed-in context for
+   * one connection.
+   *
+   * Same narrow-port shape as `verifyConnection`, and for the same reason: the
+   * host does not expose a `Page` or a `BrowserContext` to a transport. It
+   * exposes one purpose-named operation that lends the context to fixed server
+   * code and gets back plain data.
+   *
+   * The callback contract is deliberately STRICTER here than for verification,
+   * because collection writes to the browser where verification only reads. A
+   * `run` callback:
+   *
+   *   - MAY call `context.newPage()`,
+   *   - MUST close every page it creates in a `finally` block,
+   *   - MUST NOT close the context — it is borrowed from the human, not owned,
+   *   - MUST NOT navigate or interact with pages that already existed,
+   *   - MUST NOT outlive the call.
+   *
+   * Optional for the same reason `verifyConnection` is: a host that cannot
+   * collect must say so rather than pretend, and the runtime turns its absence
+   * into a clear error instead of a silent no-op.
+   */
+  collectFromConnection?<T>(
+    connectionId: string,
+    run: (context: BrowserContext) => Promise<T>
+  ): Promise<T>;
 }
 
 export interface BrowserControlRuntimeDeps {
@@ -213,6 +240,41 @@ export class BrowserControlRuntime {
       throw new Error("This browser session host cannot verify connections");
     }
     return host.verifyConnection(connectionId, inspect);
+  }
+
+  /**
+   * Collect campaign metrics using a connection's live human browser session,
+   * via the narrow host seam described on `BrowserSessionHost`.
+   *
+   * This is what makes ONE manual Meta login sufficient for unattended
+   * collection: the Collector asks the owner of the signed-in browser to run the
+   * work, instead of launching a second browser and asking a human to sign in
+   * again. The `run` callback is this package's own collection code, fixed at
+   * the call site — never a Dashboard value and never request-derived.
+   */
+  async collectFromConnection<T>(
+    connectionId: string,
+    run: (context: BrowserContext) => Promise<T>
+  ): Promise<T> {
+    const host = this.requireHost("collectFromConnection");
+    if (!host.collectFromConnection) {
+      throw new Error("This browser session host cannot collect connections");
+    }
+    return host.collectFromConnection(connectionId, run);
+  }
+
+  /**
+   * Current session status for one connection, for a transport that needs to
+   * explain WHY an operation cannot proceed.
+   *
+   * Read-only and side-effect free: it never prepares, closes or otherwise
+   * changes a session, so it is safe to call on any path, including from an
+   * error handler. Used by /collect to tell "no browser is open" apart from
+   * "the export itself failed" — a distinction an operator has to act on
+   * differently.
+   */
+  getStatus(connectionId: string): ConnectionSessionStatus {
+    return this.requireHost("getStatus").getStatus(connectionId);
   }
 
   /**

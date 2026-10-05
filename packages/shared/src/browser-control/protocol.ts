@@ -54,6 +54,17 @@ export const BROWSER_CONTROL_ROUTES = {
    * Collector. Loopback-only like every other control route.
    */
   verify: "/verify",
+  /**
+   * Collect one ad account's campaign metrics using the connection's ALREADY
+   * OPEN, human-authenticated browser session.
+   *
+   * The Collector never owns a browser: it asks Browser Control to run the
+   * collection on a NEW page inside the context a human already signed in to, so
+   * one manual Meta login is sufficient for unattended collection. The human's
+   * own pages are never navigated and never closed — only the page this route
+   * opens. Loopback-only and grant-protected like every other control route.
+   */
+  collect: "/collect",
   /** Liveness/readiness probe. Reveals no connection data. */
   status: "/status",
   /** WebSocket upgrade for the noVNC viewer. */

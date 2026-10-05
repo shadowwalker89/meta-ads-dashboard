@@ -253,6 +253,59 @@ export class BrowserSessionManager {
     return inspect(context);
   }
 
+  /**
+   * Run a server-side collection against a connection's live, human-signed-in
+   * browser session.
+   *
+   * This is the bridge that lets the Collector borrow a browser it does not own.
+   * The Collector used to launch its own persistent headless profile, which meant
+   * a second Meta login and two browsers for one job. Here the human logs in
+   * once through `/prepare`, and collection then runs on a page opened inside
+   * that same authenticated context — so one manual login is enough for
+   * unattended collection and no session material is ever copied, exported or
+   * replayed anywhere.
+   *
+   * WHY A CALLBACK AND NOT A CONTEXT
+   *
+   * Deliberately the same shape as `verifyConnection`, for the same reasons: the
+   * host hands the context to a FIXED piece of server code and receives back
+   * whatever that code chooses to return. Nothing supplied by an HTTP request,
+   * a query parameter or the Dashboard ever reaches the `run` callback, and no
+   * transport ever holds a Playwright type.
+   *
+   * CALLBACK CONTRACT — deliberately STRICTER than `verifyConnection`'s.
+   * Verification only reads, so its contract is "do not close, do not
+   * navigate". Collection WRITES to the browser: it opens a page and drives it.
+   * The `run` callback therefore:
+   *
+   *   - MAY call `context.newPage()`.
+   *   - MUST close every page it creates, in a `finally` block, so a failure
+   *     path cannot leak a tab into the human's browser.
+   *   - MUST NOT close the context. It is borrowed, not owned; closing it would
+   *     destroy the human's session and every page they have open.
+   *   - MUST NOT navigate, read or otherwise interact with the pages that
+   *     already existed. Those belong to the human.
+   *   - MUST NOT outlive the call. It is awaited synchronously.
+   *
+   * Throws rather than returning an empty result when no session is ready, for
+   * the same reason `verifyConnection` does: `[]` is indistinguishable from
+   * "this account genuinely has no campaigns", and a caller would record a
+   * successful collection in which nothing actually ran.
+   *
+   * Creates nothing, navigates nothing and closes nothing itself: an absent
+   * session is `/prepare`'s problem to solve, never this method's.
+   */
+  async collectFromConnection<T>(
+    connectionId: string,
+    run: (context: BrowserContext) => Promise<T>
+  ): Promise<T> {
+    const context = this.getSession(connectionId);
+    if (!context) {
+      throw new Error("No active browser session for this connection");
+    }
+    return run(context);
+  }
+
   // -----------------------------------------------------------------------
   // Collector-owned browsers
   //

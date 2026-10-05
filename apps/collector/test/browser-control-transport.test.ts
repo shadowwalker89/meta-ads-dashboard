@@ -2,6 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { BrowserContext } from "playwright";
 import {
   BROWSER_CONTROL_GRANT_HEADER,
   BROWSER_CONTROL_ROUTES,
@@ -98,6 +101,23 @@ interface HarnessOptions {
   verify?: { verified: boolean; pagesInspected: number };
   /** Omit the verifier entirely, to exercise the "unavailable" path. */
   withoutVerifier?: boolean;
+  /**
+   * What the fake host's `collectFromConnection` does. Omitted by default, in
+   * which case the harness invokes the transport's own `run` callback against a
+   * fake BrowserContext, so the REAL `collectAdAccountOnContext` and the REAL
+   * `scrapeCampaignTable` execute and the response is built from genuine rows.
+   */
+  collect?: <T>(
+    connectionId: string,
+    run: (context: BrowserContext) => Promise<T>
+  ) => Promise<T>;
+  /**
+   * Whether the fake BrowserContext reports a signed-in Meta session. Default:
+   * yes, so collection succeeds. Set false to make the real login check fail.
+   */
+  collectLoggedIn?: boolean;
+  /** Collection deadline for this server. Shortened so tests do not wait 120s. */
+  collectTimeoutMs?: number;
 }
 
 interface Harness {
@@ -110,7 +130,85 @@ interface Harness {
   authenticator: BrowserControlAuthenticator;
   prepared: string[];
   closed: string[];
+  /** Connection ids a collection was requested for, in order. */
+  collections: string[];
+  /** Browser events the fake collection context observed, in order. */
+  collectionEvents: string[];
   viewerUrl(connectionId: string, grant?: string): string;
+}
+
+/**
+ * The synthetic Meta export fixture, handed to the fake context as if it were a
+ * Playwright download. Reusing the repository's existing fixture means these
+ * tests parse the same CSV the production parser is tested against.
+ */
+const FIXTURE_CSV = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  "fixtures",
+  "meta-campaign-export.csv"
+);
+
+/**
+ * A BrowserContext good enough for the REAL collection operation.
+ *
+ * `collectAdAccountOnContext` calls `newPage()`, navigates, asks
+ * `isSessionLoggedIn` whether "Campaigns" is visible, then drives the real
+ * Quick Export flow through `scrapeCampaignTable`. This fake satisfies all three
+ * so those production functions run for real rather than being stubbed out —
+ * a transport test that mocked them could pass while the route was wired to the
+ * wrong thing entirely.
+ *
+ * It also enforces the one invariant the route exists to protect: the collection
+ * opens its OWN page and closes only that page, never the context and never a
+ * page it did not create. `context.close()` throws if it is ever called.
+ */
+function makeCollectContext(events: string[], loggedIn: boolean): BrowserContext {
+  const humanPage = { id: "human-page" };
+  const page = {
+    goto: async () => {
+      events.push("collector:goto");
+    },
+    getByText: (text: string) => ({
+      first: () => ({
+        waitFor: async () => {
+          if (!loggedIn) throw new Error(`timeout: ${text} not visible`);
+        },
+      }),
+    }),
+    getByRole: () => ({
+      first: () => ({
+        click: async () => {
+          events.push("collector:click:allAds");
+        },
+      }),
+    }),
+    locator: () => ({
+      count: async () => 1,
+      first: () => ({
+        click: async () => {
+          events.push("collector:click:export");
+        },
+      }),
+    }),
+    waitForTimeout: async () => {},
+    waitForEvent: async () => ({ path: async () => FIXTURE_CSV }),
+    close: async () => {
+      events.push("collector:close");
+    },
+  };
+
+  const context = {
+    pages: () => [humanPage],
+    newPage: async () => {
+      events.push("collector:newPage");
+      return page;
+    },
+    close: async () => {
+      throw new Error("the collection must never close the human's context");
+    },
+  };
+
+  return context as unknown as BrowserContext;
 }
 
 async function startHarness(options: HarnessOptions = {}): Promise<Harness> {
@@ -118,6 +216,8 @@ async function startHarness(options: HarnessOptions = {}): Promise<Harness> {
   const credentials = options.credentials ?? { "profile-alpha": "vnc-pw-alpha" };
   const prepared: string[] = [];
   const closed: string[] = [];
+  const collections: string[] = [];
+  const collectionEvents: string[] = [];
   const logs: string[] = [];
 
   let nonceCounter = 0;
@@ -127,7 +227,10 @@ async function startHarness(options: HarnessOptions = {}): Promise<Harness> {
     nonce: () => `nonce-${String(++nonceCounter).padStart(24, "0")}`,
   });
 
-  const runtime: Pick<BrowserControlRuntime, "prepare" | "close" | "verifyConnection"> = {
+  const runtime: Pick<
+    BrowserControlRuntime,
+    "prepare" | "close" | "verifyConnection" | "collectFromConnection" | "getStatus"
+  > = {
     async prepare(connectionId: string) {
       prepared.push(connectionId);
       if (!(connectionId in displays)) throw new Error("Remote browser display is not active");
@@ -146,6 +249,25 @@ async function startHarness(options: HarnessOptions = {}): Promise<Harness> {
       // The harness verifier is injected directly, so the runtime seam is not
       // exercised here; it has its own coverage in the runtime tests.
       return inspect(connectionId as never);
+    },
+    /**
+     * Mirrors the real host: a connection with no live session is refused
+     * before the callback is ever invoked, and `getStatus` (below) reports the
+     * same fact. The transport relies on that agreement to classify the failure.
+     */
+    getStatus(connectionId: string): ConnectionSessionStatus {
+      return connectionId in displays ? "ready" : "stopped";
+    },
+    async collectFromConnection<T>(
+      connectionId: string,
+      run: (context: BrowserContext) => Promise<T>
+    ): Promise<T> {
+      collections.push(connectionId);
+      if (options.collect) return options.collect(connectionId, run);
+      if (!(connectionId in displays)) {
+        throw new Error("No active browser session for this connection");
+      }
+      return run(makeCollectContext(collectionEvents, options.collectLoggedIn ?? true));
     },
   };
 
@@ -195,6 +317,7 @@ async function startHarness(options: HarnessOptions = {}): Promise<Harness> {
     auth: authenticator,
     config: { host: "127.0.0.1", port: 0 },
     logger: capturingLogger(logs),
+    collectTimeoutMs: options.collectTimeoutMs ?? 5_000,
     ...(options.withoutVerifier ? {} : { verifier: verifier as never, handoffs }),
   });
 
@@ -225,6 +348,8 @@ async function startHarness(options: HarnessOptions = {}): Promise<Harness> {
     authenticator,
     prepared,
     closed,
+    collections,
+    collectionEvents,
     viewerUrl(connectionId: string, grant?: string): string {
       const url = new URL(
         `http://127.0.0.1:${address.port}${BROWSER_CONTROL_ROUTES.websocket}/${connectionId}`
@@ -1048,6 +1173,315 @@ test("http verify: closing a connection drops its handoff", async () => {
       null,
       "a handoff must not outlive the browser it came from"
     );
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// /collect
+// ---------------------------------------------------------------------------
+
+const META_AD_ACCOUNT_ID = "2001900877879672";
+
+test("http collect: returns parsed campaign rows from the human's session", async () => {
+  const harness = await startHarness();
+  try {
+    const result = await call(harness, BROWSER_CONTROL_ROUTES.collect, {
+      grant: await serviceGrant("profile-alpha"),
+      body: { connectionId: "profile-alpha", metaAdAccountId: META_AD_ACCOUNT_ID },
+    });
+
+    assert.equal(result.status, 200);
+    const body = result.body as {
+      connectionId: string;
+      metaAdAccountId: string;
+      rows: { scrapedLabel: string; impressions: string }[];
+    };
+    assert.equal(body.connectionId, "profile-alpha");
+    assert.equal(body.metaAdAccountId, META_AD_ACCOUNT_ID);
+    // Parsed by the REAL scrapeCampaignTable from the repository's own fixture,
+    // and returned as raw strings: this route is a transport, not a parser.
+    assert.ok(body.rows.length > 0, "the fixture export yields campaign rows");
+    for (const row of body.rows) {
+      assert.equal(typeof row.scrapedLabel, "string");
+      assert.equal(typeof row.impressions, "string");
+    }
+    assert.deepEqual(harness.collections, ["profile-alpha"]);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("http collect: opens its own page and closes only that page", async () => {
+  const harness = await startHarness();
+  try {
+    await call(harness, BROWSER_CONTROL_ROUTES.collect, {
+      grant: await serviceGrant("profile-alpha"),
+      body: { connectionId: "profile-alpha", metaAdAccountId: META_AD_ACCOUNT_ID },
+    });
+
+    // The human's page must be untouched: never navigated, never closed. The
+    // fake context THROWS if close() is called at all, so reaching the assert
+    // below at all proves the context was not closed.
+    assert.deepEqual(harness.collectionEvents, [
+      "collector:newPage",
+      "collector:goto",
+      "collector:click:allAds",
+      "collector:click:export",
+      "collector:close",
+    ]);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("http collect: requires a service grant", async () => {
+  const harness = await startHarness();
+  try {
+    const result = await call(harness, BROWSER_CONTROL_ROUTES.collect, {
+      body: { connectionId: "profile-alpha", metaAdAccountId: META_AD_ACCOUNT_ID },
+    });
+    assert.equal(result.status, 401);
+    assert.deepEqual(harness.collections, [], "nothing may collect before authorization");
+  } finally {
+    await harness.close();
+  }
+});
+
+test("http collect: a grant for one connection cannot collect another", async () => {
+  const harness = await startHarness({ displays: { "profile-alpha": 0, "profile-beta": 1 } });
+  try {
+    const result = await call(harness, BROWSER_CONTROL_ROUTES.collect, {
+      grant: await serviceGrant("profile-alpha"),
+      body: { connectionId: "profile-beta", metaAdAccountId: META_AD_ACCOUNT_ID },
+    });
+    assert.equal(result.status, 403);
+    assert.deepEqual(harness.collections, []);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("http collect: reports session_not_ready when no browser is open", async () => {
+  // profile-beta is absent from `displays`, so the host has no session for it.
+  const harness = await startHarness({ displays: { "profile-alpha": 0 } });
+  try {
+    const result = await call(harness, BROWSER_CONTROL_ROUTES.collect, {
+      grant: await serviceGrant("profile-alpha"),
+      body: { connectionId: "profile-alpha", metaAdAccountId: META_AD_ACCOUNT_ID },
+    });
+    assert.equal(result.status, 200, "profile-alpha is ready, so this one succeeds");
+  } finally {
+    await harness.close();
+  }
+
+  const noSession = await startHarness({ displays: {} });
+  try {
+    const result = await call(noSession, BROWSER_CONTROL_ROUTES.collect, {
+      grant: await serviceGrant("profile-alpha"),
+      body: { connectionId: "profile-alpha", metaAdAccountId: META_AD_ACCOUNT_ID },
+    });
+    assert.equal(result.status, 409);
+    assert.deepEqual(result.body, { error: { code: "session_not_ready" } });
+  } finally {
+    await noSession.close();
+  }
+});
+
+test("http collect: a failed export reports a fixed code and never the error text", async () => {
+  // The real login check runs and fails, so the production error message — which
+  // names a Meta connection — is exercised here and must NOT reach the client.
+  const harness = await startHarness({ collectLoggedIn: false });
+  try {
+    const result = await call(harness, BROWSER_CONTROL_ROUTES.collect, {
+      grant: await serviceGrant("profile-alpha"),
+      body: { connectionId: "profile-alpha", metaAdAccountId: META_AD_ACCOUNT_ID },
+    });
+    assert.equal(result.status, 500);
+    assert.deepEqual(result.body, { error: { code: "collection_failed" } });
+    assert.ok(
+      !result.raw.includes("not signed in"),
+      "the collection's own message must not cross the transport boundary"
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+test("http collect: refuses a second collection for the same connection", async () => {
+  let release: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const harnessEvents: string[] = [];
+  const harness = await startHarness({
+    collect: async <T>(_connectionId: string, run: (context: BrowserContext) => Promise<T>) => {
+      await gate;
+      return run(makeCollectContext(harnessEvents, true));
+    },
+  });
+
+  try {
+    const first = call(harness, BROWSER_CONTROL_ROUTES.collect, {
+      grant: await serviceGrant("profile-alpha"),
+      body: { connectionId: "profile-alpha", metaAdAccountId: META_AD_ACCOUNT_ID },
+    });
+    // Let the first request claim the connection before racing it.
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const second = await call(harness, BROWSER_CONTROL_ROUTES.collect, {
+      grant: await serviceGrant("profile-alpha"),
+      body: { connectionId: "profile-alpha", metaAdAccountId: META_AD_ACCOUNT_ID },
+    });
+    assert.equal(second.status, 409);
+    assert.deepEqual(second.body, { error: { code: "collection_in_progress" } });
+
+    release?.();
+    assert.equal((await first).status, 200);
+
+    // The guard must be released once the first run finishes, or the connection
+    // would be permanently uncollectable after any single failure.
+    const third = await call(harness, BROWSER_CONTROL_ROUTES.collect, {
+      grant: await serviceGrant("profile-alpha"),
+      body: { connectionId: "profile-alpha", metaAdAccountId: META_AD_ACCOUNT_ID },
+    });
+    assert.equal(third.status, 200, "the guard is released after a completed run");
+  } finally {
+    release?.();
+    await harness.close();
+  }
+});
+
+test("http collect: a timeout is a failure, and the guard is still released", async () => {
+  let calls = 0;
+  const harness = await startHarness({
+    // The route's own deadline is what ends the first request, which is the
+    // behaviour under test rather than the delay itself. Shortened so the suite
+    // does not wait out the production 120s budget.
+    collectTimeoutMs: 150,
+    collect: async <T>(
+      _connectionId: string,
+      run: (context: BrowserContext) => Promise<T>
+    ): Promise<T> => {
+      calls += 1;
+      if (calls === 1) {
+        // Never settles, and holds no timer, so it keeps nothing alive.
+        await new Promise<never>(() => {});
+        throw new Error("unreachable");
+      }
+      return run(makeCollectContext(harnessEvents, true));
+    },
+  });
+  const harnessEvents: string[] = [];
+
+  try {
+    const result = await call(harness, BROWSER_CONTROL_ROUTES.collect, {
+      grant: await serviceGrant("profile-alpha"),
+      body: { connectionId: "profile-alpha", metaAdAccountId: META_AD_ACCOUNT_ID },
+    });
+    assert.equal(result.status, 504);
+    assert.deepEqual(result.body, { error: { code: "collection_failed" } });
+
+    // The first collection is still hung, yet the timed-out request must have
+    // released its claim — otherwise one stuck export would make the connection
+    // permanently uncollectable, recoverable only by /close + /prepare.
+    //
+    // (Holding the claim until the work ends was the alternative, and was
+    // rejected for exactly that reason: an export that never settles would wedge
+    // the connection for good. Concurrent collections do not corrupt each other,
+    // because each opens its own page and downloads its own export.)
+    const second = await call(harness, BROWSER_CONTROL_ROUTES.collect, {
+      grant: await serviceGrant("profile-alpha"),
+      body: { connectionId: "profile-alpha", metaAdAccountId: META_AD_ACCOUNT_ID },
+    });
+    assert.equal(second.status, 200, "the timed-out request released the guard");
+    assert.equal(calls, 2);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("http collect: rejects every body that is not exactly the two allowed fields", async () => {
+  const harness = await startHarness();
+  try {
+    const bad: unknown[] = [
+      // Missing either required field.
+      { connectionId: "profile-alpha" },
+      { metaAdAccountId: META_AD_ACCOUNT_ID },
+      {},
+      // metaAdAccountId must be digits only, and non-empty.
+      { connectionId: "profile-alpha", metaAdAccountId: "" },
+      { connectionId: "profile-alpha", metaAdAccountId: "act=123" },
+      { connectionId: "profile-alpha", metaAdAccountId: "123; DROP TABLE" },
+      { connectionId: "profile-alpha", metaAdAccountId: "123 456" },
+      { connectionId: "profile-alpha", metaAdAccountId: 12345 },
+      { connectionId: "profile-alpha", metaAdAccountId: null },
+      { connectionId: "profile-alpha", metaAdAccountId: { toString: "1" } },
+      // Wrong types on the connection id.
+      { connectionId: 42, metaAdAccountId: META_AD_ACCOUNT_ID },
+      // An unknown extra field must be refused, not ignored: that is what makes
+      // "no client-chosen backend parameter" a property of the code.
+      { connectionId: "profile-alpha", metaAdAccountId: META_AD_ACCOUNT_ID, host: "10.0.0.1" },
+      { connectionId: "profile-alpha", metaAdAccountId: META_AD_ACCOUNT_ID, url: "https://evil.test" },
+      { connectionId: "profile-alpha", metaAdAccountId: META_AD_ACCOUNT_ID, display: ":9" },
+    ];
+    for (const body of bad) {
+      const result = await call(harness, BROWSER_CONTROL_ROUTES.collect, {
+        grant: await serviceGrant("profile-alpha"),
+        body,
+      });
+      assert.equal(result.status, 400, `must reject ${JSON.stringify(body)}`);
+    }
+    assert.deepEqual(
+      harness.collections,
+      [],
+      "a malformed body must be refused before any collection starts"
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+test("http collect: no query parameters, and GET is not allowed", async () => {
+  const harness = await startHarness();
+  try {
+    assert.equal(
+      (await call(harness, `${BROWSER_CONTROL_ROUTES.collect}?connectionId=profile-alpha`, {
+        grant: await serviceGrant("profile-alpha"),
+        body: { connectionId: "profile-alpha", metaAdAccountId: META_AD_ACCOUNT_ID },
+      })).status,
+      400,
+      "no query parameters on the control API"
+    );
+    assert.equal(
+      (await call(harness, BROWSER_CONTROL_ROUTES.collect, {
+        grant: await serviceGrant("profile-alpha"),
+        method: "GET",
+      })).status,
+      405
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+test("http collect: the response carries no HTML, cookies or session material", async () => {
+  const harness = await startHarness();
+  try {
+    const result = await call(harness, BROWSER_CONTROL_ROUTES.collect, {
+      grant: await serviceGrant("profile-alpha"),
+      body: { connectionId: "profile-alpha", metaAdAccountId: META_AD_ACCOUNT_ID },
+    });
+    assert.equal(result.status, 200);
+    const keys = Object.keys(result.body as Record<string, unknown>).sort();
+    assert.deepEqual(keys, ["connectionId", "metaAdAccountId", "rows"]);
+    for (const forbidden of ["cookie", "cookies", "html", "storageState", "session", "grant"]) {
+      assert.ok(
+        !result.raw.toLowerCase().includes(forbidden.toLowerCase()),
+        `the response must not mention ${forbidden}`
+      );
+    }
   } finally {
     await harness.close();
   }

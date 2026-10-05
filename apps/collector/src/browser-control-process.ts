@@ -249,6 +249,7 @@ async function main(): Promise<void> {
     `[BrowserControl] listening on ${address.address}:${address.port} — ` +
       `routes: ${BROWSER_CONTROL_ROUTES.prepare}, ${BROWSER_CONTROL_ROUTES.close}, ` +
       `${BROWSER_CONTROL_ROUTES.status}, ${BROWSER_CONTROL_ROUTES.verify}, ` +
+      `${BROWSER_CONTROL_ROUTES.collect}, ` +
       `${BROWSER_CONTROL_ROUTES.websocket}/:connectionId`
   );
 

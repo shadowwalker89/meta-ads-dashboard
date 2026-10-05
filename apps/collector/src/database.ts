@@ -24,7 +24,20 @@ export interface CollectorStorageDependencies {
   openSqlite: () => SqliteDatabase;
   runSqliteMigrations: (db: SqliteDatabase) => void;
   openPostgres: () => PostgresDatabase;
-  runPostgresMigrations: (db: PostgresDatabase) => Promise<void>;
+  /**
+   * `Promise<unknown>`, not `Promise<void>` and not `PostgresMigrationResult`.
+   *
+   * The real `runPostgresMigrations` returns `PostgresMigrationResult`, so a
+   * `Promise<void>` annotation here is a claim the default dependency does not
+   * satisfy and TypeScript rejects it. Pinning the exact result type instead
+   * would compile but is wrong in the other direction: this is a
+   * dependency-injection seam whose return value the caller DISCARDS, so
+   * requiring every test fake to fabricate an applied/skipped report would be
+   * noise in every test that does not care about migrations. `unknown` states
+   * the actual contract — "run the migrations, the result is not consumed" —
+   * and accepts both the real function and a bare stub.
+   */
+  runPostgresMigrations: (db: PostgresDatabase) => Promise<unknown>;
   createRepositories: (
     handle: StorageHandle,
     env: DatabaseProviderEnv
