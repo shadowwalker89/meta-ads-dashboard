@@ -266,6 +266,34 @@ await assert.rejects(
   assert.equal(pg.selectCount(), 0, "and no read either");
 });
 
+test("pg collector job: failStaleRunning binds every value and returns the affected count", async () => {
+  const pg = recordingPostgres(3);
+  const repo = new PgCollectorJobRepository(pg.db);
+  const olderThan = new Date("2026-08-20T12:00:00.000Z");
+  const message =
+    "interrupted: the collector process ended before this job was completed";
+
+  assert.equal(await repo.failStaleRunning(olderThan, message), 3);
+  assert.equal(pg.statements.length, 1);
+  assert.equal(pg.selectCount(), 0);
+
+  const statement = pg.statements[0];
+  assert.match(statement.text, /UPDATE collector_jobs/);
+  assert.match(
+    statement.text,
+    /SET status = \$1, finished_at = \$2, error_message = \$3/
+  );
+  assert.match(statement.text, /WHERE status = \$4 AND started_at < \$5/);
+
+  const values = statement.values;
+  assert.equal(values.length, 5);
+  assert.equal(values[0], "failed");
+  assert.ok(values[1] instanceof Date);
+  assert.equal(values[2], message);
+  assert.equal(values[3], "running");
+  assert.equal(values[4], olderThan);
+});
+
 // ---------------------------------------------------------------------------
 // Repository integration checks — REQUIRE a disposable PostgreSQL database
 // (TEST_DATABASE_URL). Skipped EXPLICITLY otherwise; never fake-passed.

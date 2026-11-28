@@ -12,4 +12,5 @@ export interface CollectorJobRepository {
     status: "success" | "failed",
     errorMessage?: string
   ): Promise<CollectorJob>;
+  failStaleRunning(olderThan: Date, errorMessage: string): Promise<number>;
 }

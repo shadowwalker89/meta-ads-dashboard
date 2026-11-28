@@ -81,4 +81,22 @@ export class SqliteCollectorJobRepository implements CollectorJobRepository {
     if (!updated) throw new Error(`CollectorJob not found: ${id}`);
     return updated;
   }
+
+  async failStaleRunning(olderThan: Date, errorMessage: string): Promise<number> {
+    const finishedAt = new Date().toISOString();
+    const result = this.db
+      .prepare(
+        `UPDATE collector_jobs
+         SET status = ?, finished_at = ?, error_message = ?
+         WHERE status = ? AND started_at < ?`
+      )
+      .run(
+        "failed",
+        finishedAt,
+        errorMessage,
+        "running",
+        olderThan.toISOString()
+      );
+    return result.changes;
+  }
 }

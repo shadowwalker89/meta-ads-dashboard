@@ -1,3 +1,4 @@
+import type { CollectorJobRepository } from "@repo/shared";
 import { PackageEnforcement } from "@repo/database";
 import { openCollectorStorage } from "./database.js";
 import { BrowserSessionManager } from "./browser-session-manager.js";
@@ -8,6 +9,27 @@ import {
 import { MetricsParser } from "./metrics-parser.js";
 import { CollectorOrchestrator } from "./collector-orchestrator.js";
 import { CollectionScheduler } from "./collection-scheduler.js";
+
+const STALE_RUNNING_JOB_THRESHOLD_MS = 15 * 60 * 1000;
+const INTERRUPTED_JOB_ERROR_MESSAGE =
+  "interrupted: the collector process ended before this job was completed";
+
+async function reconcileInterruptedJobs(
+  repository: CollectorJobRepository
+): Promise<void> {
+  try {
+    const count = await repository.failStaleRunning(
+      new Date(Date.now() - STALE_RUNNING_JOB_THRESHOLD_MS),
+      INTERRUPTED_JOB_ERROR_MESSAGE
+    );
+    console.log(`[Collector] reconciled ${count} interrupted job(s)`);
+  } catch (error) {
+    console.warn(
+      "[Collector] interrupted-job reconciliation failed; continuing with the scheduler:",
+      error instanceof Error ? error.message : String(error)
+    );
+  }
+}
 
 async function main() {
   const storage = await openCollectorStorage();
@@ -78,6 +100,8 @@ async function main() {
   });
 
   try {
+    await reconcileInterruptedJobs(repos.collectorJobRepository);
+
     const result = await scheduler.runDueCollections();
     console.log(
       `[Scheduler] evaluated=${result.evaluated} collected=${result.collected} skipped=${result.skipped}`

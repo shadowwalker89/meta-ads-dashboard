@@ -85,4 +85,14 @@ export class PgCollectorJobRepository implements CollectorJobRepository {
     if (!updated) throw new Error(`CollectorJob not found: ${id}`);
     return updated;
   }
+
+  async failStaleRunning(olderThan: Date, errorMessage: string): Promise<number> {
+    const finishedAt = new Date();
+    return this.db.execute(
+      `UPDATE collector_jobs
+       SET status = $1, finished_at = $2, error_message = $3
+       WHERE status = $4 AND started_at < $5`,
+      ["failed", finishedAt, errorMessage, "running", olderThan]
+    );
+  }
 }
