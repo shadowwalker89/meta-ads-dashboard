@@ -85,6 +85,10 @@ interface FakePageOptions {
    * abort at a deterministic point in the operation instead of racing it.
    */
   holdDownload?: boolean;
+  /** Make the export click throw, as it does when the page closes mid-click. */
+  failExportClick?: boolean;
+  /** Reject the download wait on a later tick, after the click has failed. */
+  rejectDownloadLate?: boolean;
 }
 
 /**
@@ -154,6 +158,9 @@ function makeFakePage(options: FakePageOptions, events: string[], label: string)
             events.push(`${label}:click:export`);
             calls.exportClicks += 1;
             calls.exportClickSignals.push(clickOpts?.signal);
+            if (options.failExportClick) {
+              throw new Error("Target page, context or browser has been closed (click)");
+            }
           },
         }),
       };
@@ -168,6 +175,13 @@ function makeFakePage(options: FakePageOptions, events: string[], label: string)
       // Honour the signal the way Playwright does, so an abort mid-wait is a
       // real rejection here rather than a hang the test would hang on.
       if (eventOpts.signal?.aborted) throw new Error("aborted");
+      if (options.rejectDownloadLate) {
+        // Reject on a macrotask, strictly AFTER the click rejection has
+        // propagated out of scrapeCampaignTable. This is the orphan window.
+        await new Promise<void>((_resolve, reject) => {
+          setTimeout(() => reject(new Error("ORPHAN_DOWNLOAD_LATE_REJECTION")), 0);
+        });
+      }
       if (options.holdDownload) {
         // Park here until the test aborts. Deterministic: nothing else can
         // advance the operation past this point, so the test controls exactly
@@ -516,4 +530,45 @@ test("collection: never navigates, closes or enumerates the pages that were alre
     0,
     "no pre-existing page was touched at all"
   );
+});
+
+// ---------------------------------------------------------------------------
+// Orphaned download promise (unhandled rejection)
+// ---------------------------------------------------------------------------
+
+test("scraper: a click failure preceding the download rejection fires no unhandledRejection", async () => {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  // Attaching a listener is what lets the test OBSERVE the event instead of
+  // letting Node 22 crash the process on an unhandled rejection.
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const fake = makeFakePage(
+      { failExportClick: true, rejectDownloadLate: true },
+      [],
+      "orphan"
+    );
+
+    await assert.rejects(
+      scrapeCampaignTable(fake.page, TIMEOUT_MS),
+      /has been closed \(click\)/
+    );
+    assert.equal(
+      fake.calls.downloadWaits.length,
+      1,
+      "the download listener was still registered before the click"
+    );
+
+    // Give the late download rejection a macrotask to land and emit its event.
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    assert.equal(
+      unhandled.length,
+      0,
+      "the download wait was observed at creation, so no unhandledRejection event fires"
+    );
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
 });

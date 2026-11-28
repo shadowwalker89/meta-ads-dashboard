@@ -210,6 +210,13 @@ export async function scrapeCampaignTable(
     timeout: downloadTimeoutMs,
     signal,
   });
+  // Observe the rejection from the moment the promise exists. If the click
+  // below throws (page/context closed, abort, ...), control leaves this function
+  // before `await downloadPromise` can attach a handler — and a download wait
+  // that rejects afterwards would be an unhandled rejection that kills Node
+  // before the orchestrator can mark the job failed. The late rejection is
+  // swallowed here; a download failure that does reach the await still throws.
+  downloadPromise.catch(() => undefined);
   await exportButton.first().click({ signal });
   console.log("[Collector] export requested, waiting for file...");
 
