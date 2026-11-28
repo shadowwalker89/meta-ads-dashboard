@@ -256,6 +256,22 @@ test("12. a stopped reaper stops permanently and cannot be restarted", async () 
   assert.deepEqual(closed, [], "stop() is terminal, not a pause");
 });
 
+test("12b. stop() is idempotent: repeated calls are harmless", async () => {
+  const { reaper, clock, closed } = harness({ ready: ["connection-A"] });
+  reaper.noteActivity("connection-A");
+  reaper.start();
+
+  assert.doesNotThrow(() => {
+    reaper.stop();
+    reaper.stop();
+    reaper.stop();
+  });
+
+  clock.advance(DEFAULT_IDLE_SESSION_TIMEOUT_MS + 1);
+  await reaper.tick();
+  assert.deepEqual(closed, [], "a repeatedly stopped reaper must never reap");
+});
+
 test("no log line carries anything beyond a connection id and a reason", async () => {
   const { reaper, clock, logs, failures } = harness({ ready: ["connection-A"] });
   failures.set("connection-A", "some failure detail");

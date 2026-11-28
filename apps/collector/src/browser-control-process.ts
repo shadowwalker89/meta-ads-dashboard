@@ -75,6 +75,12 @@ export interface BrowserControlProcessOptions {
   runtime?: Pick<BrowserControlRuntime, "shutdown">;
   /** The listener. Closed on shutdown so the port is released before exit. */
   listener?: Pick<BrowserControlHttpServer, "close">;
+  /**
+   * Runs exactly once on the first signal, after the listener is closed and
+   * before the runtime is shut down. In a `finally` so it still runs when
+   * closing the listener throws. Synchronous: teardown here must not be awaited.
+   */
+  onShutdown?: () => void;
   /** Defaults to SIGINT and SIGTERM. */
   signals?: readonly NodeJS.Signals[];
   /** Defaults to the real process. */
@@ -90,7 +96,9 @@ export interface BrowserControlProcessOptions {
  *
  * Teardown order is deliberate — close the listener first, then the runtime.
  * Stopping accepting requests before tearing down displays means a shutdown
- * cannot admit a new browser that it is about to kill.
+ * cannot admit a new browser that it is about to kill. `onShutdown`, when
+ * supplied, sits between the two: it runs once after the listener stops
+ * accepting and before displays are torn down.
  */
 export function waitForShutdownSignal(
   options: BrowserControlProcessOptions
@@ -114,7 +122,13 @@ export function waitForShutdownSignal(
       settled = true;
       detach();
       try {
-        if (options.listener) await options.listener.close();
+        try {
+          if (options.listener) await options.listener.close();
+        } finally {
+          // `settled` already guards a second signal from re-entering finish,
+          // so this hook fires at most once even if close() throws.
+          options.onShutdown?.();
+        }
         if (options.runtime) await options.runtime.shutdown();
         resolve();
       } catch (error) {
@@ -220,6 +234,67 @@ export function createBrowserControlVerification(
   };
 }
 
+/**
+ * Everything that must happen in a fixed order between "started" and "stopped".
+ *
+ * Injected so the ordering can be verified with fakes: no listener, no display
+ * and no real signal are needed to prove that the reaper stays alive until
+ * shutdown. The production caller supplies the real objects and the default
+ * console logger.
+ */
+export interface BrowserControlLifecycleDeps {
+  readonly runtime: Pick<BrowserControlRuntime, "start" | "shutdown">;
+  readonly listener: Pick<BrowserControlHttpServer, "listen" | "close">;
+  readonly reaper: Pick<BrowserSessionIdleReaper, "start" | "stop">;
+  readonly handoffs: { clear(): void };
+  readonly viewer: { close(): void };
+  /** Defaults to console.log. */
+  readonly log?: (line: string) => void;
+  /** Defaults to the real process. */
+  readonly source?: ShutdownSignalSource;
+  /** Defaults to SIGINT and SIGTERM. */
+  readonly signals?: readonly NodeJS.Signals[];
+}
+
+export async function startBrowserControlLifecycle(
+  deps: BrowserControlLifecycleDeps
+): Promise<void> {
+  const log = deps.log ?? console.log;
+
+  await deps.runtime.start();
+  const address = await deps.listener.listen();
+  deps.reaper.start();
+
+  // Safe to print: the bind address is loopback and the port number is not a
+  // secret. No secret, grant or credential is ever logged by this process.
+  log(
+    `[BrowserControl] listening on ${address.address}:${address.port} — ` +
+      `routes: ${BROWSER_CONTROL_ROUTES.prepare}, ${BROWSER_CONTROL_ROUTES.close}, ` +
+      `${BROWSER_CONTROL_ROUTES.status}, ${BROWSER_CONTROL_ROUTES.verify}, ` +
+      `${BROWSER_CONTROL_ROUTES.collect}, ` +
+      `${BROWSER_CONTROL_ROUTES.attach}, ` +
+      `${BROWSER_CONTROL_ROUTES.websocket}/:connectionId`
+  );
+
+  // Stop the reaper BEFORE the runtime is torn down, so nothing can start
+  // closing a session while shutdown is closing them all anyway. It is safe
+  // here because `waitForShutdownSignal` closes the listener first, so no new
+  // session can arrive while the reaper is being stopped.
+  await waitForShutdownSignal({
+    runtime: deps.runtime,
+    listener: deps.listener,
+    onShutdown: () => deps.reaper.stop(),
+    source: deps.source,
+    signals: deps.signals,
+  });
+
+  // Captured sessions are credentials; none outlive the process that owns the
+  // browser they came from.
+  deps.handoffs.clear();
+  deps.viewer.close();
+  log("[BrowserControl] stopped");
+}
+
 async function main(): Promise<void> {
   const config: BrowserControlConfig = resolveBrowserControlConfig();
   const { runtime, credentials, displays, host } = createBrowserControlStack();
@@ -269,32 +344,13 @@ async function main(): Promise<void> {
     onActivity: (connectionId) => reaper.noteActivity(connectionId),
   });
 
-  await runtime.start();
-  const address = await server.listen();
-  reaper.start();
-
-  // Safe to print: the bind address is loopback and the port number is not a
-  // secret. No secret, grant or credential is ever logged by this process.
-  console.log(
-    `[BrowserControl] listening on ${address.address}:${address.port} — ` +
-      `routes: ${BROWSER_CONTROL_ROUTES.prepare}, ${BROWSER_CONTROL_ROUTES.close}, ` +
-      `${BROWSER_CONTROL_ROUTES.status}, ${BROWSER_CONTROL_ROUTES.verify}, ` +
-      `${BROWSER_CONTROL_ROUTES.collect}, ` +
-      `${BROWSER_CONTROL_ROUTES.attach}, ` +
-      `${BROWSER_CONTROL_ROUTES.websocket}/:connectionId`
-  );
-
-  // Stop the reaper BEFORE the runtime is torn down, so nothing can start
-  // closing a session while shutdown is closing them all anyway. It is safe
-  // here because `waitForShutdownSignal` closes the listener first, so no new
-  // session can arrive while the reaper is being stopped.
-  reaper.stop();
-  await waitForShutdownSignal({ runtime, listener: server });
-  // Captured sessions are credentials; none outlive the process that owns the
-  // browser they came from.
-  handoffs.clear();
-  viewer.close();
-  console.log("[BrowserControl] stopped");
+  await startBrowserControlLifecycle({
+    runtime,
+    listener: server,
+    reaper,
+    handoffs,
+    viewer,
+  });
 }
 
 /**

@@ -645,8 +645,13 @@ export class BrowserControlHttpServer {
     // Deliberately NOT logged: the port is a capability reference.
     //
     // An attach means a collector is about to drive this browser over CDP, so
-    // it is activity — and it is the ONLY production signal that the Collector
-    // is using a session, since the Collector never calls `/prepare`.
+    // it is activity. Usually the Collector only borrows a session an operator
+    // opened. If the idle reaper closed it, `/attach` answers
+    // `session_not_ready`; the Collector then POSTs `/prepare` once to reopen
+    // the same persistent profile and retries `/attach`
+    // (`browser-control-collect-client.ts`). `/prepare` records activity too,
+    // once the session is ready, so both the borrow and the recovery path keep
+    // the browser fresh.
     this.onActivity?.(connectionId);
     this.logger.info("browser control attach granted");
     return sendJson(response, 200, { connectionId, endpoint });

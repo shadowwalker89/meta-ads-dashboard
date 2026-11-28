@@ -1,8 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import type { AddressInfo } from "node:net";
 import {
   createBrowserControlRuntime,
   createBrowserControlStack,
+  startBrowserControlLifecycle,
   waitForShutdownSignal,
   type ShutdownSignalSource,
 } from "../src/browser-control-process.js";
@@ -216,4 +218,137 @@ test("createBrowserControlStack() shares one display manager between the runtime
   } finally {
     await stack.runtime.shutdown();
   }
+});
+
+test("onShutdown runs once, after listener.close and before runtime.shutdown", async () => {
+  const source = fakeSignalSource();
+  const events: string[] = [];
+  const { runtime } = fakeRuntime();
+  runtime.shutdown = async () => {
+    events.push("runtime.shutdown");
+  };
+  const { listener } = fakeListener(events);
+
+  const waiting = waitForShutdownSignal({
+    runtime,
+    listener,
+    source,
+    onShutdown: () => {
+      events.push("onShutdown");
+    },
+  });
+
+  source.emit("SIGINT");
+  source.emit("SIGTERM");
+  source.emit("SIGINT");
+  await waiting;
+
+  assert.deepEqual(events, ["listener.close", "onShutdown", "runtime.shutdown"]);
+});
+
+test("onShutdown still runs when listener.close throws", async () => {
+  const source = fakeSignalSource();
+  const events: string[] = [];
+  const { runtime } = fakeRuntime();
+
+  const waiting = waitForShutdownSignal({
+    runtime,
+    listener: {
+      close: async () => {
+        events.push("listener.close");
+        throw new Error("port release failed");
+      },
+    },
+    source,
+    onShutdown: () => {
+      events.push("onShutdown");
+    },
+  });
+
+  source.emit("SIGTERM");
+  await assert.rejects(waiting, /port release failed/);
+  assert.deepEqual(events, ["listener.close", "onShutdown"]);
+});
+
+test("the lifecycle keeps the reaper running until shutdown, then tears down in order", async () => {
+  const source = fakeSignalSource();
+  const events: string[] = [];
+  const log: string[] = [];
+
+  // waitForShutdownSignal attaches its listeners only after startup is complete,
+  // so the first `once` is a reliable "fully started" marker. Without it the
+  // assertion below would race the async start/listen steps.
+  let markStarted: () => void = () => undefined;
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  const lifecycleSource: ShutdownSignalSource = {
+    once: (signal, listener) => {
+      markStarted();
+      source.once(signal, listener);
+    },
+    removeListener: (signal, listener) => source.removeListener(signal, listener),
+  };
+
+  const waiting = startBrowserControlLifecycle({
+    runtime: {
+      start: async () => {
+        events.push("runtime.start");
+      },
+      shutdown: async () => {
+        events.push("runtime.shutdown");
+      },
+    },
+    listener: {
+      listen: async (): Promise<AddressInfo> => {
+        events.push("listener.listen");
+        return { address: "127.0.0.1", family: "IPv4", port: 7443 };
+      },
+      close: async () => {
+        events.push("listener.close");
+      },
+    },
+    reaper: {
+      start: () => {
+        events.push("reaper.start");
+      },
+      stop: () => {
+        events.push("reaper.stop");
+      },
+    },
+    handoffs: {
+      clear: () => {
+        events.push("handoffs.clear");
+      },
+    },
+    viewer: {
+      close: () => {
+        events.push("viewer.close");
+      },
+    },
+    log: (line) => log.push(line),
+    source: lifecycleSource,
+  });
+
+  await started;
+  // Before a signal the reaper must still be alive. An eager stop() at startup
+  // (the bug this test guards) would already appear here.
+  assert.deepEqual(events, ["runtime.start", "listener.listen", "reaper.start"]);
+
+  source.emit("SIGTERM");
+  await waiting;
+
+  assert.deepEqual(events, [
+    "runtime.start",
+    "listener.listen",
+    "reaper.start",
+    "listener.close",
+    "reaper.stop",
+    "runtime.shutdown",
+    "handoffs.clear",
+    "viewer.close",
+  ]);
+  assert.equal(log.length, 2);
+  assert.match(log[0], /^\[BrowserControl\] listening on 127\.0\.0\.1:7443/);
+  assert.equal(log[1], "[BrowserControl] stopped");
 });

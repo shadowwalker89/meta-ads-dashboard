@@ -46,15 +46,21 @@
  * inherit a stale clock and could close a session an operator had just opened
  * in the previous process. Losing it on restart costs at most one idle window.
  *
- * WHY THE COLLECTOR IS NOT SPECIAL-CASED
- * -------------------------------------
- * The Collector never prepares a session. It only calls `/attach`, which
- * requires one to already be `ready` (`browser-control-http-server.ts`). So a
- * reaped session genuinely does need an operator to open the browser again
- * before unattended collection can resume. That is a real consequence, and it
- * is the strongest argument for a generous default rather than an aggressive
- * one: the cost of reaping too eagerly is a failed collection, while the cost
- * of reaping too late is one more idle browser for a while longer.
+ * WHY REAPING IS RECOVERABLE, AND STILL WORTH AVOIDING
+ * ---------------------------------------------------
+ * The Collector normally only calls `/attach`: it borrows a session that is
+ * already `ready` and does not open one itself. When the reaper has closed a
+ * session, `/attach` answers `session_not_ready`, and the Collector's ONE
+ * recovery step POSTs `/prepare` before retrying `/attach`
+ * (`browser-control-collect-client.ts`). `/prepare` reopens the same persistent
+ * profile, whose Meta login is untouched, so no human has to sign in again.
+ *
+ * Reaping is therefore not a dead end for unattended collection — but it is
+ * not free either: the next run pays for a full browser relaunch instead of
+ * attaching to a warm one. That is the strongest argument for a generous
+ * default rather than an aggressive one: reaping too eagerly adds a relaunch
+ * to every scheduled run, while reaping too late only leaves one more idle
+ * browser alive a little longer.
  */
 
 /** How long a session may sit untouched before it is eligible for reaping. */
