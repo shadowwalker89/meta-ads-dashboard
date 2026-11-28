@@ -66,7 +66,7 @@ const FIELD_ALIASES: Record<MetricField, string[]> = {
   messagesStarted: ["Messages started", "Messaging conversations started"],
   messagesContacts: ["Messages contacts", "Messaging conversations"],
   results: ["Results"],
-  costPerResult: ["Cost per result", "Cost Per Result"],
+  costPerResult: ["Cost per result", "Cost per results", "Cost Per Result"],
   postReactions: ["Post reactions"],
   postComments: ["Post comments"],
 };
@@ -100,7 +100,8 @@ for (const [field, aliases] of Object.entries(FIELD_ALIASES) as [
  */
 export class MetricsParser {
   parse(raw: RawCampaignMetrics): ParsedCampaignMetrics {
-    const toNumber = (value: string) => parseLocalizedNumber(value) ?? 0;
+    const toNumber = (value: string) =>
+      parseLocalizedNumber(value, { strict: true }) ?? 0;
     // Empty or absent reporting-window/campaign-id values normalize to
     // null — never to a fabricated value, and never date-parsed (their
     // serialization is unverified). Kept nullable: some Meta exports

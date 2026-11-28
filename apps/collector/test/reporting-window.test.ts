@@ -21,6 +21,22 @@ test("reporting date: format round-trips through the canonical representation", 
   assert.equal(formatReportingDate(parseReportingDate("2026-08-18")), "2026-08-18");
 });
 
+test("reporting date: parses Meta's MM/DD/YYYY export format month-first", () => {
+  assert.equal(
+    parseReportingDate("10/29/2026")?.toISOString(),
+    "2026-10-29T00:00:00.000Z"
+  );
+  assert.equal(
+    parseReportingDate("11/27/2026")?.toISOString(),
+    "2026-11-27T00:00:00.000Z"
+  );
+  assert.equal(
+    parseReportingDate("03/04/2026")?.toISOString(),
+    "2026-03-04T00:00:00.000Z"
+  );
+  assert.equal(formatReportingDate(parseReportingDate("03/04/2026")), "2026-03-04");
+});
+
 test("reporting date: null/undefined/empty stay null, never inferred", () => {
   assert.equal(parseReportingDate(null), null);
   assert.equal(parseReportingDate(undefined), null);
@@ -52,9 +68,9 @@ test("reporting date: non-YYYY-MM-DD values throw instead of being guessed", () 
 });
 
 test("reporting date: captured_at can never produce a reporting bound", () => {
-  // The only inputs the parser accepts are the confirmed YYYY-MM-DD
-  // values — an ISO-8601 captured_at string is rejected, so a fallback
-  // from capturedAt is structurally impossible.
+  // The only inputs the parser accepts are confirmed YYYY-MM-DD and
+  // MM/DD/YYYY values — an ISO-8601 captured_at string is rejected, so
+  // a fallback from capturedAt is structurally impossible.
   assert.throws(
     () => parseReportingDate("2026-08-18T12:30:00.000Z"),
     /Invalid reporting date/

@@ -67,6 +67,21 @@ const COLUMN_LABELS = {
   reportingTo: "Reporting ends",
 } as const;
 
+// A real export (2026-11) uses the plural "Cost per results"; older
+// exports use the singular. Both are accepted, in this order.
+const COST_PER_RESULT_LABELS = ["Cost per results", "Cost per result"] as const;
+
+export function findFirstColumnIndex(
+  header: readonly string[],
+  labels: readonly string[]
+): number {
+  for (const label of labels) {
+    const index = header.indexOf(label);
+    if (index !== -1) return index;
+  }
+  return -1;
+}
+
 /**
  * Minimal RFC4180-ish CSV parser (quoted fields, escaped "" quotes,
  * commas inside quotes). No dependency added for this -- Meta's
@@ -290,7 +305,7 @@ export async function scrapeCampaignTable(
     messagesStarted: columnIndex(COLUMN_LABELS.messagesStarted),
     messagesContacts: columnIndex(COLUMN_LABELS.messagesContacts),
     results: columnIndex(COLUMN_LABELS.results),
-    costPerResult: columnIndex(COLUMN_LABELS.costPerResult),
+    costPerResult: findFirstColumnIndex(header, COST_PER_RESULT_LABELS),
     postReactions: columnIndex(COLUMN_LABELS.postReactions),
     postComments: columnIndex(COLUMN_LABELS.postComments),
     reportingFrom: columnIndex(COLUMN_LABELS.reportingFrom),

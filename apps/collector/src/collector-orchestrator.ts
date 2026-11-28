@@ -76,9 +76,10 @@ export class CollectorOrchestrator {
         const campaign = await this.discoverCampaign(adAccount, parsed);
 
         // The reporting-window strings are validated to the confirmed
-        // YYYY-MM-DD format (parseReportingDate throws on anything else,
-        // failing the job loudly) and persisted as UTC-midnight dates. Null
-        // stays null — never inferred from capturedAt.
+        // YYYY-MM-DD / MM/DD/YYYY formats (parseReportingDate throws on
+        // anything else, failing the job loudly) and persisted as
+        // UTC-midnight dates. Null stays null — never inferred from
+        // capturedAt.
         //
         // `metaCampaignId` and `scrapedLabel` are deliberately NOT spread into
         // the snapshot: they identify the Campaign row, which was already

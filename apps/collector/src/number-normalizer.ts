@@ -25,8 +25,20 @@ function normalizeDigits(input: string): string {
  * separator; if only one appears and it's followed by 1-2 digits, it
  * reads as a decimal separator too — otherwise every occurrence is
  * treated as a thousands separator.
+ *
+ * With `{ strict: true }` the human ambiguity is removed: "." is
+ * ALWAYS decimal and "," is ALWAYS thousands, which is how Meta's
+ * machine-generated CSV values are formatted. Digit normalization and
+ * "no value" markers behave identically in both modes.
  */
-export function parseLocalizedNumber(raw: string | null | undefined): number | null {
+export interface NumberParseOptions {
+  strict?: boolean;
+}
+
+export function parseLocalizedNumber(
+  raw: string | null | undefined,
+  options: NumberParseOptions = {}
+): number | null {
   if (raw === null || raw === undefined) return null;
 
   const normalizedDigits = normalizeDigits(raw.trim());
@@ -49,7 +61,10 @@ export function parseLocalizedNumber(raw: string | null | undefined): number | n
   const separatorMatches = [...cleaned.matchAll(/[.,]/g)];
   let decimalSeparatorIndex = -1;
 
-  if (separatorMatches.length > 0) {
+  if (options.strict) {
+    const dots = [...cleaned.matchAll(/\./g)];
+    if (dots.length > 0) decimalSeparatorIndex = dots[dots.length - 1].index!;
+  } else if (separatorMatches.length > 0) {
     const last = separatorMatches[separatorMatches.length - 1];
     const distinctSeparators = new Set(separatorMatches.map((m) => m[0]));
     const trailingDigitCount = cleaned.length - (last.index! + 1);

@@ -5,7 +5,8 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseLocalizedNumber } from "../src/number-normalizer.js";
 import { MetricsParser } from "../src/metrics-parser.js";
-import { parseCsv } from "../src/meta-ads-scraper.js";
+import { findFirstColumnIndex, parseCsv } from "../src/meta-ads-scraper.js";
+import { formatReportingDate, parseReportingDate } from "@repo/shared";
 
 test("parseLocalizedNumber: English thousands separator", () => {
   assert.equal(parseLocalizedNumber("1,234"), 1234);
@@ -76,7 +77,7 @@ test("MetricsParser: converts a full RawCampaignMetrics row", () => {
     spend: "$1,234.56",
     ctr: "12.3%",
     cpc: "$0.45",
-    cpm: "€1.234,56",
+    cpm: "€1234.56",
     reach: "-",
     frequency: "2.22",
     clicksAll: "1,500",
@@ -289,4 +290,101 @@ test("MetricsParser: empty reporting-window cells normalize to null, never infer
   assert.equal(absent.reportingFrom, null);
   assert.equal(absent.reportingTo, null);
   assert.equal(absent.metaCampaignId, null);
+});
+
+test("parseLocalizedNumber strict mode: 1-8 fractional digits stay decimals", () => {
+  const cases = [
+    ["0.1", 0.1],
+    ["0.12", 0.12],
+    ["0.123", 0.123],
+    ["0.1234", 0.1234],
+    ["0.12345", 0.12345],
+    ["0.123456", 0.123456],
+    ["0.1234567", 0.1234567],
+    ["0.12345678", 0.12345678],
+    ["0.01597", 0.01597],
+    ["2.416156", 2.416156],
+  ] as const;
+  for (const [raw, expected] of cases) {
+    assert.equal(parseLocalizedNumber(raw, { strict: true }), expected, raw);
+  }
+});
+
+test("parseLocalizedNumber strict mode: comma is thousands, dot is decimal", () => {
+  assert.equal(parseLocalizedNumber("1,234.56", { strict: true }), 1234.56);
+  assert.equal(parseLocalizedNumber("1,234", { strict: true }), 1234);
+  assert.equal(parseLocalizedNumber("45,00", { strict: true }), 4500);
+});
+
+test("parseLocalizedNumber strict mode: negative values", () => {
+  assert.equal(parseLocalizedNumber("-0.01597", { strict: true }), -0.01597);
+  assert.equal(parseLocalizedNumber("-1,234.56", { strict: true }), -1234.56);
+});
+
+test("parseLocalizedNumber strict mode: Persian/Arabic-Indic digits still normalize", () => {
+  assert.equal(parseLocalizedNumber("۱٬۲۳۴٫۵۶", { strict: true }), 1234.56);
+  assert.equal(parseLocalizedNumber("٠٫٠١٥٩٧", { strict: true }), 0.01597);
+});
+
+test("parseLocalizedNumber strict mode: empty markers stay null", () => {
+  for (const raw of ["", "-", "—", "–", "n/a", "N/A", null, undefined]) {
+    assert.equal(parseLocalizedNumber(raw, { strict: true }), null, String(raw));
+  }
+});
+
+test("parseLocalizedNumber default mode is unchanged", () => {
+  assert.equal(parseLocalizedNumber("€1.234,56"), 1234.56);
+  assert.equal(parseLocalizedNumber("€45,00"), 45);
+  assert.equal(parseLocalizedNumber("12.3%"), 12.3);
+});
+
+test("MetricsParser: machine-generated Meta export row keeps full decimal precision", () => {
+  const csvPath = resolve(
+    dirname(fileURLToPath(import.meta.url)),
+    "fixtures",
+    "meta-export-machine-decimals.csv"
+  );
+  const rows = parseCsv(readFileSync(csvPath, "utf-8"));
+  assert.equal(rows[0].length, 31, "fixture header should have all 31 columns");
+
+  const header = rows[0];
+  const dataRow = rows[1];
+  const rowObject: Record<string, string> = {};
+  for (let i = 0; i < header.length; i++) {
+    rowObject[header[i]] = dataRow[i] ?? "";
+  }
+  assert.equal(rowObject["Cost per results"], "0.17833333");
+
+  const result = new MetricsParser().parseCsvRow(rowObject);
+
+  assert.equal(result.scrapedLabel, "Fixture Campaign A");
+  assert.equal(result.metaCampaignId, "120253000000000001");
+  assert.equal(result.impressions, 2773);
+  assert.equal(result.reach, 2638);
+  assert.equal(result.clicks, 37);
+  assert.equal(result.linkClicks, 37);
+  assert.equal(result.clicksAll, 67);
+  assert.equal(result.spend, 1.07);
+  assert.equal(result.results, 6);
+  assert.equal(result.costPerResult, 0.17833333);
+  assert.equal(result.ctr, 2.416156);
+  assert.equal(result.cpc, 0.01597);
+  assert.equal(result.cpm, 0.385864);
+  assert.equal(result.frequency, 1.051175);
+  assert.equal(formatReportingDate(parseReportingDate(result.reportingFrom)), "2026-10-29");
+  assert.equal(formatReportingDate(parseReportingDate(result.reportingTo)), "2026-11-27");
+
+  assert.equal(result.rawPayload.ctr, "2.416156");
+  assert.equal(result.rawPayload.costPerResult, "0.17833333");
+  assert.equal(result.rawPayload.reportingFrom, "10/29/2026");
+});
+
+test("scraper: Cost per results and Cost per result both resolve", () => {
+  const plural = ["Cost per results", "Impressions"];
+  const singular = ["Cost per result", "Impressions"];
+  const labels = ["Cost per results", "Cost per result"];
+
+  assert.equal(findFirstColumnIndex(plural, labels), 0);
+  assert.equal(findFirstColumnIndex(singular, labels), 0);
+  assert.equal(findFirstColumnIndex(["Reach"], labels), -1);
 });
