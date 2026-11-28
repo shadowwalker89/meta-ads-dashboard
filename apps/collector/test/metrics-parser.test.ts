@@ -165,7 +165,9 @@ test("MetricsParser: parseCsvRow maps a real Meta export row", () => {
   assert.equal(result.clicksAll, 3000);
   assert.equal(result.linkClicks, 2500);
   assert.equal(result.uniqueClicks, 2600);
-  assert.equal(result.ctr, 3);
+  // "CTR (all)" is ignored: with no link-rate column, ctr/cpc are derived
+  // from the stored counts (2500 / 100000 * 100, 500 / 2500).
+  assert.equal(result.ctr, 2.5);
   assert.equal(result.uniqueCtr, 2.6);
   assert.equal(result.cpc, 0.2);
   assert.equal(result.cpm, 5);
@@ -187,7 +189,7 @@ test("MetricsParser: parseCsvRow normalizes header case/space/punctuation", () =
   const result = parser.parseCsvRow({
     "  CAMPAIGN name ": "Normalized Header",
     "amount spent (usd)": "25",
-    "CTR ALL": "4.5%",
+    "  CTR (LINK click-through rate)  ": "4.5%",
     "Link  Clicks": "50",
     Clicks: "60",
   });
@@ -367,16 +369,50 @@ test("MetricsParser: machine-generated Meta export row keeps full decimal precis
   assert.equal(result.spend, 1.07);
   assert.equal(result.results, 6);
   assert.equal(result.costPerResult, 0.17833333);
-  assert.equal(result.ctr, 2.416156);
-  assert.equal(result.cpc, 0.01597);
+  // The real export carries BOTH "(all)" and link-based CTR/CPC columns.
+  // LINK clicks are the standard, so ctr/cpc must read the link columns —
+  // never the "(all)" ones, even though those appear earlier in the header.
+  assert.equal(result.ctr, 1.334295);
+  assert.equal(result.cpc, 0.028919);
   assert.equal(result.cpm, 0.385864);
   assert.equal(result.frequency, 1.051175);
   assert.equal(formatReportingDate(parseReportingDate(result.reportingFrom)), "2026-10-29");
   assert.equal(formatReportingDate(parseReportingDate(result.reportingTo)), "2026-11-27");
 
-  assert.equal(result.rawPayload.ctr, "2.416156");
+  assert.equal(result.rawPayload.ctr, "1.334295");
   assert.equal(result.rawPayload.costPerResult, "0.17833333");
   assert.equal(result.rawPayload.reportingFrom, "10/29/2026");
+});
+
+test("MetricsParser: derives link CTR/CPC from counts when link columns are missing", () => {
+  const parser = new MetricsParser();
+
+  // No "CTR (link click-through rate)" / "CPC (cost per link click) (USD)"
+  // columns here. The "(all)" columns MUST be ignored, not used as a
+  // silent substitute: ctr/cpc are derived from the stored link counts.
+  const result = parser.parseCsvRow({
+    "Campaign name": "Derived Link Rates",
+    Impressions: "100000",
+    "Link clicks": "2500",
+    "Clicks (all)": "3000",
+    "Amount spent (USD)": "500",
+    "CTR (all)": "3",
+    "CPC (all) (USD)": "0.5",
+  });
+
+  assert.equal(result.ctr, (2500 / 100000) * 100);
+  assert.equal(result.cpc, 500 / 2500);
+  assert.equal(result.clicksAll, 3000);
+
+  // Zero denominators yield 0 rather than NaN/Infinity.
+  const noDelivery = parser.parseCsvRow({
+    "Campaign name": "No Delivery",
+    Impressions: "0",
+    "Link clicks": "0",
+    "Amount spent (USD)": "0",
+  });
+  assert.equal(noDelivery.ctr, 0);
+  assert.equal(noDelivery.cpc, 0);
 });
 
 test("scraper: Cost per results and Cost per result both resolve", () => {

@@ -23,10 +23,13 @@ const EXPORT_BUTTON_SELECTOR = '[data-surface="/am/table/tool_bar/lib:quick-expo
 const NO_DATA_SENTINEL = "No data available.";
 
 // Exact column headers confirmed from a real exported CSV
-// (2026-08-08), after enabling Clicks (all), CTR (all), CPC (all),
-// CPM, Reach, and Link clicks in Meta's "Customize columns" view.
+// (2026-08-08, link-rate headers re-confirmed 2026-11), after enabling
+// Link clicks, CTR (link click-through rate), CPC (cost per link click)
+// (USD), Clicks (all), CPM, and Reach in Meta's "Customize columns" view.
 // Copied verbatim -- not guessed. If Meta renames a column, this map
 // is the one place to fix it.
+// LINK clicks are the standard: `ctr`/`cpc` read the link-rate columns,
+// never the "(all)" ones. `clicksAll` is kept only as a secondary KPI.
 const COLUMN_LABELS = {
   scrapedLabel: "Campaign name",
   /**
@@ -42,8 +45,8 @@ const COLUMN_LABELS = {
   linkClicks: "Link clicks",
   clicksAll: "Clicks (all)",
   spend: "Amount spent (USD)",
-  ctr: "CTR (all)",
-  cpc: "CPC (all) (USD)",
+  ctr: "CTR (link click-through rate)",
+  cpc: "CPC (cost per link click) (USD)",
   cpm: "CPM (cost per 1,000 impressions) (USD)",
   reach: "Reach",
   frequency: "Frequency",

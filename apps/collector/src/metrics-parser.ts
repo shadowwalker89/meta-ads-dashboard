@@ -52,8 +52,15 @@ const FIELD_ALIASES: Record<MetricField, string[]> = {
   linkClicks: ["Link clicks"],
   clicksAll: ["Clicks (all)", "Clicks all", "Clicks"],
   spend: ["Amount spent", "Amount Spent (USD)", "Spend"],
-  ctr: ["CTR (all)", "CTR"],
-  cpc: ["CPC (cost per link click)", "CPC (all) (USD)", "CPC"],
+  // LINK-based rates only. The old aliases ("CTR (all)", "CPC (all) (USD)",
+  // bare "CTR"/"CPC") are deliberately gone: they silently substituted
+  // all-clicks rates for link clicks. normalizeHeader() strips punctuation,
+  // so the real header "CPC (cost per link click) (USD)" needs its exact
+  // label here — the shorter "CPC (cost per link click)" does NOT match it.
+  // When a link-rate column is absent, MetricsParser.parse() derives the
+  // value from the stored counts instead (see the fallback there).
+  ctr: ["CTR (link click-through rate)"],
+  cpc: ["CPC (cost per link click) (USD)"],
   cpm: ["CPM (cost per 1,000 impressions) (USD)", "CPM"],
   reach: ["Reach"],
   frequency: ["Frequency"],
@@ -102,6 +109,8 @@ export class MetricsParser {
   parse(raw: RawCampaignMetrics): ParsedCampaignMetrics {
     const toNumber = (value: string) =>
       parseLocalizedNumber(value, { strict: true }) ?? 0;
+    const isBlankNumber = (value: string) =>
+      parseLocalizedNumber(value, { strict: true }) === null;
     // Empty or absent reporting-window/campaign-id values normalize to
     // null — never to a fabricated value, and never date-parsed (their
     // serialization is unverified). Kept nullable: some Meta exports
@@ -112,17 +121,33 @@ export class MetricsParser {
       return EMPTY_TOKENS.has(trimmed.toLowerCase()) ? null : trimmed;
     };
 
+    const impressions = toNumber(raw.impressions);
+    const linkClicks = toNumber(raw.linkClicks);
+    const spend = toNumber(raw.spend);
+
+    // EXPLICIT FALLBACK (never a silent swap to Meta's "(all)" columns):
+    // when the export has no link-rate column (or it is blank), derive the
+    // LINK-based rate from the stored counts instead:
+    //   ctr = linkClicks / impressions * 100
+    //   cpc = spend / linkClicks
+    // A zero denominator yields 0, never NaN/Infinity. When the real column
+    // IS present, its value is used verbatim (strict parsing unchanged).
+    const derivedCtr = impressions === 0 ? 0 : (linkClicks / impressions) * 100;
+    const derivedCpc = linkClicks === 0 ? 0 : spend / linkClicks;
+    const ctr = isBlankNumber(raw.ctr) ? derivedCtr : toNumber(raw.ctr);
+    const cpc = isBlankNumber(raw.cpc) ? derivedCpc : toNumber(raw.cpc);
+
     return {
       scrapedLabel: raw.scrapedLabel,
       metaCampaignId: toNullableString(raw.metaCampaignId),
       reportingFrom: toNullableString(raw.reportingFrom),
       reportingTo: toNullableString(raw.reportingTo),
-      impressions: toNumber(raw.impressions),
+      impressions,
       clicks: toNumber(raw.clicks),
-      linkClicks: toNumber(raw.linkClicks),
-      spend: toNumber(raw.spend),
-      ctr: toNumber(raw.ctr),
-      cpc: toNumber(raw.cpc),
+      linkClicks,
+      spend,
+      ctr,
+      cpc,
       cpm: toNumber(raw.cpm),
       reach: toNumber(raw.reach),
       frequency: toNumber(raw.frequency),
