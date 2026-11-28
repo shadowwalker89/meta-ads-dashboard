@@ -22,23 +22,23 @@ export function PackageList({
   const { strings: t } = useDashboardLang();
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-(--s-4)">
       <div>
         <Button onClick={onCreate}>{t.packageNew}</Button>
       </div>
 
       {packages.length === 0 ? (
-        <div className="flex h-40 items-center justify-center rounded-lg border border-dashed bg-muted/40 text-sm text-muted-foreground">
+        <div className="flex h-40 items-center justify-center rounded-lg border border-dashed bg-muted/40 text-t-1 text-muted-foreground">
           {t.packageEmpty}
         </div>
       ) : (
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div className="grid gap-(--s-4) md:grid-cols-2 xl:grid-cols-3">
           {packages.map((pkg) => (
             <div
               key={pkg.id}
-              className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4"
+              className="flex flex-col gap-(--s-3) rounded-lg border border-border bg-card p-(--s-4)"
             >
-              <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start justify-between gap-(--s-2)">
                 <PackageSettingsPreview pkg={pkg} />
                 <Button
                   variant="outline"

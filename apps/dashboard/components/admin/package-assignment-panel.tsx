@@ -45,15 +45,15 @@ export function PackageAssignmentPanel({
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex flex-col gap-2 rounded-lg border border-border bg-card p-4">
-        <label htmlFor="assignment-client-select" className="text-sm font-medium text-muted-foreground">
+      <div className="flex flex-col gap-(--s-2) rounded-lg border border-border bg-card p-(--s-4)">
+        <label htmlFor="assignment-client-select" className="text-t-1 font-medium text-muted-foreground">
           {t.assignSelectClient}
         </label>
         <select
           id="assignment-client-select"
           value={selectedClientId}
           onChange={(e) => onClientChange(e.target.value)}
-          className="h-9 w-full max-w-sm rounded-md border border-border bg-background px-3 text-sm focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 outline-none"
+          className="h-9 w-full max-w-sm rounded-md border border-border bg-background px-(--s-3) text-t-1 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 outline-none"
         >
           {clients.map((client) => (
             <option key={client.id} value={client.id}>
@@ -63,37 +63,37 @@ export function PackageAssignmentPanel({
         </select>
       </div>
 
-      <div className="flex flex-col gap-2 rounded-lg border border-border bg-card p-4">
-        <h2 className="text-sm font-semibold text-muted-foreground">{t.packageCurrent}</h2>
+      <div className="flex flex-col gap-(--s-2) rounded-lg border border-border bg-card p-(--s-4)">
+        <h2 className="text-t-1 font-semibold text-muted-foreground">{t.packageCurrent}</h2>
         {selectedClient ? (
-          <div className="flex flex-col gap-1 text-sm">
-            <span className="text-base font-semibold">
+          <div className="flex flex-col gap-(--s-1) text-t-1">
+            <span className="text-t0 font-semibold">
               {selectedClient.packageName ?? t.assignNoPackage}
             </span>
             {selectedClient.packageAssignedAt ? (
-              <span className="text-xs text-muted-foreground">
+              <span className="text-t-2 text-muted-foreground">
                 {t.packageAssignedAt}: {formatRuleEffectiveDate(selectedClient.packageAssignedAt)}
               </span>
             ) : (
-              <span className="text-xs text-muted-foreground">
+              <span className="text-t-2 text-muted-foreground">
                 {t.packageAssignedAt}: —
               </span>
             )}
           </div>
         ) : (
-          <p className="text-sm text-muted-foreground">{t.assignNoClientSelected}</p>
+          <p className="text-t-1 text-muted-foreground">{t.assignNoClientSelected}</p>
         )}
       </div>
 
-      <div className="flex flex-col gap-2 rounded-lg border border-border bg-card p-4">
-        <label htmlFor="assignment-package-select" className="text-sm font-medium text-muted-foreground">
+      <div className="flex flex-col gap-(--s-2) rounded-lg border border-border bg-card p-(--s-4)">
+        <label htmlFor="assignment-package-select" className="text-t-1 font-medium text-muted-foreground">
           {t.assignNewPackage}
         </label>
         <select
           id="assignment-package-select"
           value={selectedPackageId ?? ""}
           onChange={(e) => onPackageChange(e.target.value)}
-          className="h-9 w-full max-w-sm rounded-md border border-border bg-background px-3 text-sm focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 outline-none"
+          className="h-9 w-full max-w-sm rounded-md border border-border bg-background px-(--s-3) text-t-1 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 outline-none"
         >
           <option value="">{t.assignSelectPackagePlaceholder}</option>
           {packages.map((pkg) => (
@@ -105,20 +105,20 @@ export function PackageAssignmentPanel({
       </div>
 
       {selectedPackage && (
-        <div className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
-          <h2 className="text-sm font-semibold text-muted-foreground">
+        <div className="flex flex-col gap-(--s-3) rounded-lg border border-border bg-card p-(--s-4)">
+          <h2 className="text-t-1 font-semibold text-muted-foreground">
             {t.assignPreviewTitle}
           </h2>
           <PackageSettingsPreview pkg={selectedPackage} />
         </div>
       )}
 
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-(--s-3)">
         <Button onClick={onAssign} disabled={!canAssign}>
           {busy ? t.assignButtonBusy : t.assignButton}
         </Button>
-        {success && <p className="text-sm text-emerald-600">{success}</p>}
-        {error && <p className="text-sm text-destructive">{error}</p>}
+        {success && <p className="text-t-1 text-emerald-600">{success}</p>}
+        {error && <p className="text-t-1 text-destructive">{error}</p>}
       </div>
     </div>
   );

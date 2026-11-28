@@ -33,6 +33,8 @@ function fakeDisplays(options: { active?: string[] } = {}): {
     start: async () => undefined,
     getEnvironment: () => ({ DISPLAY: ":100", XAUTHORITY: "/internal/display-auth/Xauthority" }),
     getWebSocketEndpoint: () => ({ host: "127.0.0.1", port: 7100 }),
+    getCdpEndpoint: (connectionId: string) => ({ host: "127.0.0.1", port: 7200, path: connectionId }),
+    assertCdpEndpointLoopback: async () => undefined,
     getViewCredentials: (connectionId) => {
       requested.push(connectionId);
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(connectionId)) {

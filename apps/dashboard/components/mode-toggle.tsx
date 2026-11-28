@@ -16,9 +16,12 @@ export function ModeToggle() {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="outline" size="icon">
-          <Sun className="h-[1.2rem] w-[1.2rem] scale-100 rotate-0 transition-all dark:scale-0 dark:-rotate-90" />
-          <Moon className="absolute h-[1.2rem] w-[1.2rem] scale-0 rotate-90 transition-all dark:scale-100 dark:rotate-0" />
+        {/* `relative` is load-bearing: the Moon is absolutely positioned so it
+            can cross-fade on top of the Sun, and without a positioned ancestor
+            it escapes the button entirely. */}
+        <Button variant="outline" size="icon" className="relative size-(--control-h)">
+          <Sun className="size-(--icon-md) scale-100 rotate-0 transition-all dark:scale-0 dark:-rotate-90" />
+          <Moon className="absolute size-(--icon-md) scale-0 rotate-90 transition-all dark:scale-100 dark:rotate-0" />
           <span className="sr-only">تغییر پوسته</span>
         </Button>
       </DropdownMenuTrigger>

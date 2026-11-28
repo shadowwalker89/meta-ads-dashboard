@@ -10,7 +10,7 @@
     "bootstrap-session": "tsx src/bootstrap-session.ts",
     "debug-session": "tsx src/debug-session-check.ts",
     "debug-export": "tsx src/debug-export.ts",
-    "test": "tsx --test test/metrics-parser.test.ts test/collection-scheduler.test.ts test/reporting-window.test.ts test/database.test.ts test/browser-session-manager.test.ts test/remote-browser-display-manager.test.ts test/browser-control.test.ts test/browser-control-runtime.test.ts test/browser-control-process.test.ts test/browser-control-service-auth.test.ts test/browser-control-transport.test.ts test/collector-profile.test.ts test/collector-connection-isolation.test.ts test/collector-execution-contract.test.ts test/connection-verifier.test.ts",
+    "test": "tsx --test test/metrics-parser.test.ts test/collection-scheduler.test.ts test/reporting-window.test.ts test/database.test.ts test/browser-session-manager.test.ts test/remote-browser-display-manager.test.ts test/browser-control.test.ts test/browser-control-runtime.test.ts test/browser-control-process.test.ts test/browser-control-service-auth.test.ts test/browser-control-transport.test.ts test/collector-profile.test.ts test/collector-connection-isolation.test.ts test/collector-execution-contract.test.ts test/connection-verifier.test.ts test/ad-account-collection.test.ts test/browser-control-collect-client.test.ts test/collector-browser-bridge.test.ts test/collector-browser-source.test.ts test/b1-live-session-probe.test.ts test/browser-session-idle-reaper.test.ts",
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {

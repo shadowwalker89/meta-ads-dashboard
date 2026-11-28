@@ -61,6 +61,55 @@ test("admin KPI card: formats values with the active language digits", () => {
   assert.ok(html.includes("۱٫۵"));
   // Negative trend renders the down direction.
   assert.ok(html.includes('data-direction="down"'));
+  // The trend percentage goes through the shared formatter too, so it is
+  // never the one Latin number left inside a Persian card.
+  assert.ok(html.includes("۰٫۱%"));
+  assert.equal(html.includes(">0.1%"), false);
+  // …and the direction is TEXT, not only an aria-hidden arrow.
+  assert.ok(html.includes("کاهش"));
+});
+
+test("admin KPI card: trend direction is text and the tone is the shared vocabulary", () => {
+  const up = renderToStaticMarkup(
+    <AdminKpiCards kpis={[{ key: "spend", value: 100, change: 0.25 }]} />
+  );
+  // Direction as localized words.
+  assert.ok(up.includes("افزایش"));
+  assert.equal(up.includes("کاهش"), false);
+  // The arrow stays decorative.
+  assert.ok(up.includes('aria-hidden="true"'));
+  // The hardcoded palette is gone; the semantic wash is used instead.
+  assert.equal(up.includes("emerald"), false, "no raw emerald utility");
+  assert.equal(up.includes("text-destructive"), false, "no raw destructive utility");
+  assert.ok(up.includes("color-mix(in_oklab,var(--positive)"), "positive wash");
+  assert.ok(up.includes("text-ink"), "the wash is designed for --ink text");
+
+  const down = renderToStaticMarkup(
+    <AdminKpiCards kpis={[{ key: "spend", value: 100, change: -0.25 }]} />
+  );
+  assert.ok(down.includes("کاهش"));
+  assert.equal(down.includes("افزایش"), false);
+  assert.ok(down.includes("color-mix(in_oklab,var(--critical)"), "critical wash");
+});
+
+test("admin KPI card: the no-comparison state is meaningful, not a bare dash", () => {
+  const html = renderToStaticMarkup(
+    <AdminKpiCards kpis={[{ key: "spend", value: 100, change: null }]} />
+  );
+  assert.ok(html.includes("بدون مقایسه"));
+  assert.ok(html.includes("—"));
+  assert.equal(html.includes('data-slot="admin-kpi-trend"'), false);
+});
+
+test("admin KPI card: polarity is unchanged — a rising cost metric still reads as up", () => {
+  // Phase 6 must NOT decide that a rising CPC is bad. It still renders as
+  // `up` with the `positive` wash; only the colour implementation changed.
+  const risingCost = renderToStaticMarkup(
+    <AdminKpiCards kpis={[{ key: "cpc", value: 120, change: 0.12 }]} />
+  );
+  assert.ok(risingCost.includes('data-direction="up"'));
+  assert.ok(risingCost.includes("افزایش"));
+  assert.ok(risingCost.includes("color-mix(in_oklab,var(--positive)"));
 });
 
 // --- Shared navigation builder ---------------------------------------------

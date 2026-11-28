@@ -69,13 +69,13 @@ function StatCard({
     <div
       data-slot="stat-card"
       className={cn(
-        "flex min-w-0 flex-col gap-1.5 rounded-lg border border-border bg-card p-3.5 text-card-foreground shadow-sm",
+        "flex min-w-0 flex-col gap-(--s-15) rounded-lg border border-border bg-card p-3.5 text-card-foreground shadow-sm",
         className
       )}
       {...props}
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="flex items-center gap-1 truncate text-[0.72rem] font-medium leading-4 text-muted-foreground">
+      <div className="flex items-center justify-between gap-(--s-2)">
+        <span className="flex items-center gap-(--s-1) truncate text-t-2 font-medium leading-4 text-muted-foreground">
           {title}
           {helpText ? (
             <Tooltip>
@@ -104,8 +104,8 @@ function StatCard({
         ) : null}
       </div>
 
-      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-        <span className="text-lg font-semibold tracking-tight text-foreground tabular-nums">
+      <div className="flex flex-wrap items-center gap-x-(--s-15) gap-y-(--s-05)">
+        <span className="text-t1 font-semibold text-foreground tabular-nums">
           {value}
         </span>
         {trend ? (
@@ -113,7 +113,7 @@ function StatCard({
             data-slot="stat-card-trend"
             data-direction={trend.direction}
             className={cn(
-              "inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[0.68rem] font-semibold",
+              "inline-flex items-center gap-(--s-1) rounded-full px-(--s-15) py-(--s-05) text-t-2 font-semibold",
               TREND_CLASSES[trend.direction]
             )}
           >
@@ -127,7 +127,7 @@ function StatCard({
             data-slot="stat-card-trend"
             data-direction="na"
             className={cn(
-              "inline-flex items-center rounded-full px-1.5 py-0.5 text-[0.68rem] font-medium",
+              "inline-flex items-center rounded-full px-(--s-15) py-(--s-05) text-t-2 font-medium",
               TREND_CLASSES.na
             )}
           >
@@ -137,7 +137,7 @@ function StatCard({
       </div>
 
       {description || trend?.label ? (
-        <span className="truncate text-[0.68rem] leading-4 text-muted-foreground">
+        <span className="truncate text-t-2 leading-4 text-muted-foreground">
           {description}
           {description && trend?.label ? " · " : null}
           {trend?.label}

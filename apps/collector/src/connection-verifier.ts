@@ -1,21 +1,21 @@
 import type { BrowserContext, Page } from "playwright";
 import { isSessionLoggedIn } from "./session-check.js";
-import {
-  toAuthenticatedSessionState,
-  type SessionHandoffDescriptor,
-  type SessionHandoffStore,
+import type {
+  SessionHandoffDescriptor,
+  SessionHandoffStore,
 } from "./session-handoff.js";
 
 /**
  * Meta Connection verification — the narrow, purpose-specific operation that
  * inspects an ALREADY RUNNING human browser session.
  *
- * This is deliberately not a general browser-automation API. It can do exactly
- * two things, both of which the Dashboard needs and neither of which is a
- * scripting surface: decide whether the open session is authenticated, and
- * capture the transferable state if it is. There is no navigate, no click, no
- * evaluate, and no way to name a URL from outside. A caller cannot use it to
- * drive the browser or to reach a page's contents.
+ * This is deliberately not a general browser-automation API. It does exactly
+ * one thing, which is the only thing the Dashboard needs and is not a scripting
+ * surface: decide whether the open session is authenticated. It does not read,
+ * capture, export or store the session's authentication state, so there is
+ * nothing here that can be replayed into another browser. There is no navigate,
+ * no click, no evaluate, and no way to name a URL from outside. A caller cannot
+ * use it to drive the browser or to reach a page's contents.
  *
  * IT NEVER NAVIGATES
  *
@@ -35,8 +35,8 @@ import {
  * sitting on facebook.com will NOT verify, because that indicator belongs to
  * Ads Manager. The operator opens the Ads Manager page in the same browser and
  * verifies again. That is the correct bar, not a limitation being papered over
- * — what gets handed to the Collector is Ads Manager access, so Ads Manager
- * access is what gets checked.
+ * — what is being asserted is Ads Manager access, so Ads Manager access is what
+ * gets checked.
  */
 
 /** What the caller is told. Carries no session material of any kind. */
@@ -47,8 +47,9 @@ export interface ConnectionVerificationResult {
   /** How many open tabs were inspected. */
   readonly pagesInspected: number;
   /**
-   * Set only on success. Identity and timing, never cookies or tokens — see
-   * `SessionHandoffDescriptor`.
+   * Unused today: verification no longer captures session state, so this is
+   * always absent. The field and its type are kept purely so the response
+   * contract does not change shape; removing them is a separate cleanup.
    */
   readonly handoff?: SessionHandoffDescriptor;
 }
@@ -63,9 +64,15 @@ export interface ConnectionVerifierDeps {
    * new one, so "is there a browser" keeps meaning exactly what it meant before.
    */
   readonly getContext: (connectionId: string) => BrowserContext | null;
-  /** Where a captured session is recorded. */
+  /**
+   * Retained for compatibility with the existing construction sites and the
+   * public dependency contract, and deliberately unused here: this verifier
+   * neither captures nor stores session state, so it must never write to it.
+   * Removing the dependency and the store itself is a separately approved
+   * cleanup, deliberately out of scope for disabling capture.
+   */
   readonly handoffs: SessionHandoffStore;
-  /** Injectable clock, so expiry and timestamps are testable. */
+  /** Injectable clock, so expiry and timestamps are testable. Also retained. */
   readonly now?: () => number;
   /** Per-tab budget for the logged-in indicator. */
   readonly pageTimeoutMs?: number;
@@ -81,13 +88,16 @@ export class ConnectionVerifier {
   }
 
   /**
-   * Verify the open session for a connection and, if it is live, capture it for
-   * the Collector.
+   * Verify the open session for a connection.
+   *
+   * This is an inspection only. On success it reports what it saw and nothing
+   * more: no cookies, localStorage or IndexedDB are read out of the context, and
+   * nothing is written to the handoff store.
    *
    * Failure is a normal outcome, not an error: an operator who has not finished
    * logging in gets `verified: false` and an untouched browser. Only a genuine
    * operational fault (no context at all) is reported differently, and even
-   * then it fails closed — never a partial capture, never a browser teardown.
+   * then it fails closed — never a browser teardown.
    */
   async verify(connectionId: string): Promise<ConnectionVerificationResult> {
     const context = this.deps.getContext(connectionId);
@@ -117,21 +127,13 @@ export class ConnectionVerifier {
       return { verified: false, connectionId, pagesInspected: pages.length };
     }
 
-    // Capture only after verification, and only the web-facing state. The
-    // browser, its tabs and its display are untouched by any of this.
-    const raw = await context.storageState({ indexedDB: true });
-    const capturedAt = new Date(this.deps.now?.() ?? Date.now());
-    const handoff = this.deps.handoffs.put(
-      connectionId,
-      toAuthenticatedSessionState(raw),
-      capturedAt
-    );
-
+    // Success ends here. Deliberately no `storageState()` read and no write to
+    // `deps.handoffs`: an authenticated browser is inspected, never harvested.
+    // The browser, its tabs and its display are untouched by any of this.
     return {
       verified: true,
       connectionId,
       pagesInspected: pages.length,
-      handoff,
     };
   }
 }

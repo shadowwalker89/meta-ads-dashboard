@@ -53,6 +53,8 @@ function harness(overrides: Partial<BrowserSessionManagerDependencies> = {}) {
       },
       getEnvironment: () => ({ DISPLAY: ":99", XAUTHORITY: "/dev/null" }),
       getWebSocketEndpoint: (connectionId) => ({ host: "127.0.0.1", port: 7000, path: connectionId }),
+      getCdpEndpoint: (connectionId) => ({ host: "127.0.0.1", port: 7200, path: connectionId }),
+      assertCdpEndpointLoopback: async () => undefined,
       getViewCredentials: (connectionId) => ({ vncPassword: `test-only-${connectionId}` }),
       close: async (connectionId) => {
         displayEvents.push(`close:${connectionId}`);

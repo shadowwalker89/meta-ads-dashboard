@@ -24,6 +24,7 @@ const EXPECTED_MIGRATIONS = [
   "012_add_meta_connections.sql",
   "013_meta_connection_provisioning.sql",
   "014_add_meta_connection_reporting.sql",
+  "015_add_meta_connection_browser_intent.sql",
 ];
 
 const ORIGINAL_DATABASE_PATH = process.env.DATABASE_PATH;

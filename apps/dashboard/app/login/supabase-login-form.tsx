@@ -13,9 +13,9 @@ export function SupabaseLoginForm() {
   );
 
   return (
-    <form action={action} className="space-y-4 text-right">
-      <div className="space-y-2">
-        <label htmlFor="email" className="text-sm font-medium">
+    <form action={action} className="space-y-(--s-4) text-start">
+      <div className="space-y-(--s-2)">
+        <label htmlFor="email" className="text-t-1 font-medium">
           ایمیل
         </label>
         <input
@@ -24,11 +24,11 @@ export function SupabaseLoginForm() {
           type="email"
           autoComplete="email"
           required
-          className="border-input bg-background ring-offset-background placeholder:text-muted-foreground focus-visible:ring-ring flex h-10 w-full rounded-md border px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+          className="border-input bg-background ring-offset-background placeholder:text-muted-foreground focus-visible:ring-ring flex h-10 w-full rounded-md border px-(--s-3) py-(--s-2) text-t-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
         />
       </div>
-      <div className="space-y-2">
-        <label htmlFor="password" className="text-sm font-medium">
+      <div className="space-y-(--s-2)">
+        <label htmlFor="password" className="text-t-1 font-medium">
           رمز عبور
         </label>
         <input
@@ -37,11 +37,11 @@ export function SupabaseLoginForm() {
           type="password"
           autoComplete="current-password"
           required
-          className="border-input bg-background ring-offset-background placeholder:text-muted-foreground focus-visible:ring-ring flex h-10 w-full rounded-md border px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+          className="border-input bg-background ring-offset-background placeholder:text-muted-foreground focus-visible:ring-ring flex h-10 w-full rounded-md border px-(--s-3) py-(--s-2) text-t-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
         />
       </div>
       {state?.error && (
-        <p role="alert" className="text-sm text-destructive">
+        <p role="alert" className="text-t-1 text-destructive">
           {state.error}
         </p>
       )}

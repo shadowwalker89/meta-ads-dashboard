@@ -10,5 +10,12 @@ import type { RawCampaignMetrics } from "./raw-campaign-metrics.js";
  * needs to change.
  */
 export interface CollectorProvider {
-  collect(adAccount: AdAccount): Promise<RawCampaignMetrics[]>;
+  /**
+   * @param options `signal` lets a caller abandon the collection. It is optional
+   * and provider-agnostic on purpose: cancelling work is a general capability, not
+   * a browser-service concept, so nothing here implies how the browser is
+   * obtained. An implementation must stop its own work and release whatever it
+   * borrowed, but must never end a browser it does not own.
+   */
+  collect(adAccount: AdAccount, options?: { signal?: AbortSignal }): Promise<RawCampaignMetrics[]>;
 }

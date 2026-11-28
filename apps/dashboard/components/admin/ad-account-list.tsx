@@ -43,15 +43,15 @@ export function AdAccountList({
   };
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-2">
+    <div className="flex flex-col gap-(--s-4)">
+      <div className="flex items-center justify-between gap-(--s-2)">
         <div>
           <Button onClick={onCreate} disabled={limitReached}>
             {t.adAccountNew}
           </Button>
         </div>
         {maxAdAccounts !== null && (
-          <p className="text-sm text-muted-foreground">
+          <p className="text-t-1 text-muted-foreground">
             {tpl(t.adAccountPackageLimit, {
               package: packageName ?? "",
               max: String(maxAdAccounts),
@@ -61,11 +61,11 @@ export function AdAccountList({
       </div>
 
       {adAccounts.length === 0 ? (
-        <div className="flex h-40 items-center justify-center rounded-lg border border-dashed bg-muted/40 text-sm text-muted-foreground">
+        <div className="flex h-40 items-center justify-center rounded-lg border border-dashed bg-muted/40 text-t-1 text-muted-foreground">
           {t.adAccountEmpty}
         </div>
       ) : (
-        <div className="grid gap-4 md:grid-cols-2">
+        <div className="grid gap-(--s-4) md:grid-cols-2">
           {adAccounts.map((adAccount) => (
             <AdAccountCard
               key={adAccount.id}
@@ -115,36 +115,36 @@ function AdAccountCard({
   }
 
   return (
-    <div className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex flex-col gap-1">
+    <div className="flex flex-col gap-(--s-3) rounded-lg border border-border bg-card p-(--s-4)">
+      <div className="flex items-start justify-between gap-(--s-2)">
+        <div className="flex flex-col gap-(--s-1)">
           <span className="font-semibold">{adAccount.name}</span>
-          <span className="text-xs text-muted-foreground" dir="ltr">
+          <span className="text-t-2 text-muted-foreground" dir="ltr">
             {adAccount.source}
           </span>
         </div>
         <span
-          className={`rounded-full px-2 py-0.5 text-xs font-medium ${STATUS_STYLES[adAccount.status]}`}
+          className={`rounded-full px-(--s-2) py-(--s-05) text-t-2 font-medium ${STATUS_STYLES[adAccount.status]}`}
         >
           {statusLabels[adAccount.status]}
         </span>
       </div>
 
-      <div className="flex flex-col gap-1.5">
+      <div className="flex flex-col gap-(--s-15)">
         <label
           htmlFor={`meta-id-${adAccount.id}`}
-          className="text-xs font-medium text-muted-foreground"
+          className="text-t-2 font-medium text-muted-foreground"
         >
           {t.adAccountMetaIdLabel}
         </label>
-        <div className="flex gap-2">
+        <div className="flex gap-(--s-2)">
           <input
             id={`meta-id-${adAccount.id}`}
             value={metaId}
             onChange={(event) => setMetaId(event.target.value)}
             placeholder={t.adAccountMetaIdPlaceholder}
             dir="ltr"
-            className="h-9 w-full rounded-md border border-border bg-background px-3 text-sm focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 outline-none"
+            className="h-9 w-full rounded-md border border-border bg-background px-(--s-3) text-t-1 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 outline-none"
           />
           <Button
             size="sm"
@@ -156,7 +156,7 @@ function AdAccountCard({
         </div>
       </div>
 
-      <div className="flex items-center gap-2 text-sm">
+      <div className="flex items-center gap-(--s-2) text-t-1">
         <span className="text-muted-foreground">{t.adAccountStatusLabel}</span>
         {(["connected", "pending", "error"] as const).map((status) => (
           <button
@@ -175,7 +175,7 @@ function AdAccountCard({
         ))}
       </div>
 
-      {feedback && <p className="text-xs text-muted-foreground">{feedback}</p>}
+      {feedback && <p className="text-t-2 text-muted-foreground">{feedback}</p>}
     </div>
   );
 }

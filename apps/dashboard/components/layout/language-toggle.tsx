@@ -27,15 +27,16 @@ export function LanguageToggle() {
           size="icon"
           aria-label={t.languageLabel}
           title={t.languageLabel}
+          className="size-(--control-h)"
         >
-          <Globe className="h-[1.2rem] w-[1.2rem]" />
+          <Globe className="size-(--icon-md)" />
           <span className="sr-only">{t.languageLabel}</span>
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         <DropdownMenuItem
           onClick={() => setLang("fa")}
-          className="gap-2"
+          className="gap-(--s-2)"
           aria-current={lang === "fa" ? "true" : undefined}
         >
           <span className="flex size-4 shrink-0 items-center justify-center">
@@ -45,7 +46,7 @@ export function LanguageToggle() {
         </DropdownMenuItem>
         <DropdownMenuItem
           onClick={() => setLang("en")}
-          className="gap-2"
+          className="gap-(--s-2)"
           aria-current={lang === "en" ? "true" : undefined}
         >
           <span className="flex size-4 shrink-0 items-center justify-center">

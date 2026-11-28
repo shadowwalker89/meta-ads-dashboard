@@ -38,17 +38,17 @@ export default function LoginPage() {
   const isMock = resolveAuthProviderName(process.env) === "mock";
 
   return (
-    <div className="flex min-h-screen items-center justify-center p-6">
-      <div className="w-full max-w-sm space-y-6 rounded-lg border p-8 text-center">
-        <h1 className="text-xl font-bold">ورود به پنل متا ادز</h1>
-        <p className="text-sm text-muted-foreground">
+    <div className="flex min-h-screen items-center justify-center p-(--s-5)">
+      <div className="w-full max-w-sm space-y-(--s-5) rounded-lg border p-(--s-6) text-center">
+        <h1 className="text-t2 font-bold">ورود به پنل متا ادز</h1>
+        <p className="text-t-1 text-muted-foreground">
           {isMock
             ? "این صفحه فعلاً ورود آزمایشی (Mock) است."
             : "با حساب Supabase خود وارد شوید."}
         </p>
         {!isMock && <SupabaseLoginForm />}
         {isMock && (
-          <div className="space-y-3">
+          <div className="space-y-(--s-3)">
             {MOCK_LOGIN_OPTIONS.map((option) => (
               <form
                 key={option.email}

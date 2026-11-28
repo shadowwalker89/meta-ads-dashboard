@@ -42,11 +42,22 @@ function iso(hoursAgo: number): string {
 
 class StubCollectorProvider implements CollectorProvider {
   calledFor: string[] = [];
+  /** Rows returned on the next collect(). Reassignable per run. */
+  rows: RawCampaignMetrics[];
+  /**
+   * When set, collect() throws this instead of returning rows. Models a broken
+   * export so the orchestrator's failure path can be observed without
+   * pretending the failure came from the scheduler.
+   */
+  error: Error | undefined;
 
-  constructor(private readonly rows: RawCampaignMetrics[] = []) {}
+  constructor(rows: RawCampaignMetrics[] = []) {
+    this.rows = rows;
+  }
 
   async collect(adAccount: AdAccount): Promise<RawCampaignMetrics[]> {
     this.calledFor.push(adAccount.id);
+    if (this.error) throw this.error;
     return this.rows;
   }
 }
@@ -806,6 +817,21 @@ test("scheduler: a connection that cannot be resolved is treated as ineligible",
       updateProvisioningState: async () => {
         throw new Error("not used");
       },
+      // Browser intent is unwired at the data gate: the scheduler neither reads
+      // nor writes it. Stubbed to throw so that any future attempt to consume it
+      // from the scheduler fails loudly here instead of passing silently.
+      findByProfileId: async () => {
+        throw new Error("the scheduler must never look up connections by profile");
+      },
+      beginBrowserOpen: async () => {
+        throw new Error("the scheduler must never write browser intent");
+      },
+      beginBrowserStop: async () => {
+        throw new Error("the scheduler must never write browser intent");
+      },
+      abortBrowserOpen: async () => {
+        throw new Error("the scheduler must never write browser intent");
+      },
     },
     orchestrator: {
       collectForAdAccount: async () => {
@@ -1062,5 +1088,148 @@ test("scheduler: reconnecting restores eligibility without changing reporting st
     "eligible again on the next due evaluation, with no new Start"
   );
   assert.deepEqual(h.provider.calledFor, [account.id]);
+  h.db.close();
+});
+
+// ---------------------------------------------------------------------------
+// Campaign identity: the Meta campaign id is the identity, the name is display
+// ---------------------------------------------------------------------------
+
+test("campaign identity: a Meta campaign id reuses the row across a rename", async () => {
+  const h = await harness();
+  const pkg = await seedPackage(h.packageRepository, { collectionFrequency: 1 });
+  const client = await seedClient(h.clientRepository, pkg.id, "Identity Client");
+  const account = await seedAdAccount(h.adAccountRepository, client.id, "Account 1");
+
+  const META_ID = "1200123456789012";
+
+  // Run 1: the campaign is discovered under its original name.
+  // NOTE: the orchestrator stamps jobs with the REAL clock, so the second run is
+  // scheduled relative to real time. Using REF here would make run 2 permanently
+  // "not due" (lastRunAt would be months in the future) and every assertion below
+  // would pass vacuously without a second collection ever happening.
+  const t0 = new Date();
+  h.provider.rows = [rawRow("Spring Sale", { metaCampaignId: META_ID })];
+  const firstRun = await h.scheduler.runDueCollections(t0);
+  assert.equal(firstRun.collected, 1, "run 1 actually collected");
+  assert.equal((await h.campaignRepository.findByAdAccount(account.id)).length, 1);
+
+  // Run 2: Meta reports the SAME campaign under a NEW name.
+  h.provider.rows = [rawRow("Autumn Sale", { metaCampaignId: META_ID })];
+  const secondRun = await h.scheduler.runDueCollections(
+    new Date(t0.getTime() + 26 * HOUR_MS)
+  );
+  assert.equal(secondRun.collected, 1, "run 2 actually collected — not vacuously skipped");
+
+  const all = await h.campaignRepository.findByAdAccount(account.id);
+  assert.equal(
+    all.length,
+    1,
+    "a rename must NOT fork a second Campaign row — the Meta id is the identity"
+  );
+  assert.equal(all[0].metaCampaignId, META_ID);
+  assert.equal(
+    all[0].scrapedLabel,
+    "Spring Sale",
+    "the discovered row keeps the name it was first recorded with; history is not rewritten"
+  );
+
+  h.db.close();
+});
+
+test("campaign identity: two campaigns renamed into the same name stay distinct", async () => {
+  // The inverse case, and the one that proves identity is not the label: two
+  // different Meta campaigns an operator renamed to the same text must not
+  // collapse into one row.
+  const h = await harness();
+  const pkg = await seedPackage(h.packageRepository, { collectionFrequency: 1 });
+  const client = await seedClient(h.clientRepository, pkg.id, "Collision Client");
+  const account = await seedAdAccount(h.adAccountRepository, client.id, "Account 1");
+
+  h.provider.rows = [
+    rawRow("Weekly Promo", { metaCampaignId: "1110001110001110" }),
+    rawRow("Weekly Promo", { metaCampaignId: "2220002220002220" }),
+  ];
+  const run = await h.scheduler.runDueCollections(new Date());
+  assert.equal(run.collected, 1, "the account really was collected");
+
+  const all = await h.campaignRepository.findByAdAccount(account.id);
+  assert.equal(all.length, 2, "distinct Meta ids are distinct campaigns");
+  assert.deepEqual(
+    all.map((c) => c.metaCampaignId).sort(),
+    ["1110001110001110", "2220002220002220"]
+  );
+
+  h.db.close();
+});
+
+test("campaign identity: an export with no Meta id still falls back to the scraped label", async () => {
+  // Accounts that do not export "Campaign ID" keep the previous behaviour, so
+  // this change cannot orphan them.
+  const h = await harness();
+  const pkg = await seedPackage(h.packageRepository, { collectionFrequency: 1 });
+  const client = await seedClient(h.clientRepository, pkg.id, "Legacy Client");
+  const account = await seedAdAccount(h.adAccountRepository, client.id, "Account 1");
+
+  const t0 = new Date();
+  h.provider.rows = [rawRow("Legacy Campaign", { metaCampaignId: null })];
+  assert.equal((await h.scheduler.runDueCollections(t0)).collected, 1);
+  h.provider.rows = [rawRow("Legacy Campaign", { metaCampaignId: null })];
+  const second = await h.scheduler.runDueCollections(
+    new Date(t0.getTime() + 26 * HOUR_MS)
+  );
+  assert.equal(second.collected, 1, "run 2 actually collected");
+
+  const all = await h.campaignRepository.findByAdAccount(account.id);
+  assert.equal(all.length, 1, "the label lookup still reuses the row");
+  assert.equal(all[0].metaCampaignId, null, "and no id is invented for it");
+
+  h.db.close();
+});
+
+test("campaign identity: a scrape failure marks the job FAILED, and \"No data\" marks it SUCCESS", async () => {
+  // The P0 distinction, asserted through the real orchestrator + real SQLite
+  // CollectorJob repository rather than by inspecting a return value.
+  const h = await harness();
+  const pkg = await seedPackage(h.packageRepository, { collectionFrequency: 1 });
+  const client = await seedClient(h.clientRepository, pkg.id, "Failure Semantics Client");
+  const account = await seedAdAccount(h.adAccountRepository, client.id, "Account 1");
+
+  // Automation failure: the provider throws.
+  const t0 = new Date();
+  h.provider.error = new Error("Campaign export unavailable (export_control_unavailable): nope");
+  assert.equal((await h.scheduler.runDueCollections(t0)).collected, 1);
+
+  const jobRows = () =>
+    h.db
+      .prepare(
+        "SELECT status, error_message FROM collector_jobs WHERE ad_account_id = ? ORDER BY rowid ASC"
+      )
+      .all(account.id) as { status: string; error_message: string | null }[];
+
+  assert.equal(jobRows()[0].status, "failed", "a broken export is a failed job");
+  assert.match(jobRows()[0].error_message ?? "", /export_control_unavailable/);
+  assert.deepEqual(
+    await h.campaignRepository.findByAdAccount(account.id),
+    [],
+    "a failed export stores no campaigns and therefore no snapshots"
+  );
+
+  // Genuinely empty: no rows at all, no throw.
+  h.provider.error = undefined;
+  h.provider.rows = [];
+  const second = await h.scheduler.runDueCollections(
+    new Date(t0.getTime() + 26 * HOUR_MS)
+  );
+  assert.equal(second.collected, 1, "run 2 actually collected");
+
+  const all = jobRows();
+  assert.equal(all.length, 2, "both runs recorded a job");
+  assert.equal(
+    all[all.length - 1].status,
+    "success",
+    "\"No data available.\" must stay a successful collection"
+  );
+
   h.db.close();
 });

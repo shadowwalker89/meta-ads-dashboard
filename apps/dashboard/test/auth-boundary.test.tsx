@@ -326,6 +326,71 @@ test("auth-boundary: mock middleware does not require Supabase configuration", a
   }
 });
 
+test("auth-boundary: unauthenticated mock dashboard request continues instead of redirecting", async () => {
+  const originalEnv = { ...process.env };
+  try {
+    (process.env as Record<string, string>).NODE_ENV = "test";
+    (process.env as Record<string, string>).AUTH_PROVIDER = "mock";
+
+    const request = new NextRequest("https://crm.example.invalid/dashboard");
+    const response = await middleware(request);
+
+    // The middleware runtime cannot emit a relative Location, so the
+    // login redirect is owned by the dashboard App Router layout.
+    assert.notEqual(response.status, 307);
+    assert.equal(response.headers.get("location"), null);
+  } finally {
+    Object.assign(process.env, originalEnv);
+  }
+});
+
+test("auth-boundary: supabase misconfiguration continues instead of redirecting", async () => {
+  const originalEnv = { ...process.env };
+  try {
+    (process.env as Record<string, string>).NODE_ENV = "test";
+    (process.env as Record<string, string>).AUTH_PROVIDER = "supabase";
+    delete process.env.SUPABASE_URL;
+    delete process.env.SUPABASE_ANON_KEY;
+
+    const request = new NextRequest("https://crm.example.invalid/dashboard");
+    const response = await middleware(request);
+
+    assert.notEqual(response.status, 307);
+    assert.equal(response.headers.get("location"), null);
+  } finally {
+    Object.assign(process.env, originalEnv);
+  }
+});
+
+test("auth-boundary: unauthenticated supabase request refreshes the session and continues", async () => {
+  const originalEnv = { ...process.env };
+  try {
+    (process.env as Record<string, string>).NODE_ENV = "test";
+    (process.env as Record<string, string>).AUTH_PROVIDER = "supabase";
+    (process.env as Record<string, string>).SUPABASE_URL = "https://example.supabase.co";
+    (process.env as Record<string, string>).SUPABASE_ANON_KEY = "test-anon-key";
+
+    const request = new NextRequest("https://crm.example.invalid/dashboard");
+    const response = await middleware(request);
+
+    // No login redirect here: getUser() still runs (session refresh), and
+    // the request continues to the dashboard layout, which fails closed.
+    assert.notEqual(response.status, 307);
+    assert.equal(response.headers.get("location"), null);
+  } finally {
+    Object.assign(process.env, originalEnv);
+  }
+});
+
+test("auth-boundary: dashboard layout owns the unauthenticated redirect", async () => {
+  const source = readFileSync(
+    join(fileURLToPath(import.meta.url), "..", "..", "app", "(dashboard)", "layout.tsx"),
+    "utf8"
+  );
+
+  assert.match(source, /if \(!user\) \{\s*redirect\("\/login"\);/);
+});
+
 test("auth-boundary: mock provider is the dev/test default", () => {
   assert.equal(resolveAuthProviderName({ NODE_ENV: "development" }), "mock");
   assert.equal(resolveAuthProviderName({ NODE_ENV: "test" }), "mock");

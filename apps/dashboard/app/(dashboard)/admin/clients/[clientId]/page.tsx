@@ -65,7 +65,7 @@ export default async function AdminClientDetailPage({
     <div className="flex flex-col gap-5">
       <Link
         href="/admin/clients"
-        className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm w-fit"
+        className="inline-flex items-center gap-(--s-15) text-t-1 font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm w-fit"
       >
         <ArrowRight className="size-4" />
         {t.backToClients}

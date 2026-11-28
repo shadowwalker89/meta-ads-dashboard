@@ -25,6 +25,7 @@ import {
   type AdAccountCollectionOptions,
 } from "../src/ad-account-collection.js";
 import { scrapeCampaignTable } from "../src/meta-ads-scraper.js";
+import { CampaignExportUnavailableError } from "../src/campaign-export-error.js";
 
 const TIMEOUT_MS = 90_000;
 const META_AD_ACCOUNT_ID = "2001900877879672";
@@ -79,6 +80,11 @@ interface FakePageOptions {
   failNewPage?: boolean;
   /** Make `close` throw, so the finally-block failure path can be observed. */
   failClose?: boolean;
+  /**
+   * Park the download wait until the caller's signal aborts. Used to place an
+   * abort at a deterministic point in the operation instead of racing it.
+   */
+  holdDownload?: boolean;
 }
 
 /**
@@ -93,6 +99,8 @@ function makeFakePage(options: FakePageOptions, events: string[], label: string)
     close: 0,
     exportButtonLookups: 0,
     exportClicks: 0,
+    downloadSignals: [] as (AbortSignal | undefined)[],
+    exportClickSignals: [] as (AbortSignal | undefined)[],
     downloadWaits: [] as number[],
     loginWaits: [] as number[],
     allAdsClicks: 0,
@@ -125,9 +133,10 @@ function makeFakePage(options: FakePageOptions, events: string[], label: string)
       events.push(`${label}:getByRole:${roleOpts.name}`);
       return {
         first: () => ({
-          click: async () => {
+          click: async (clickOpts?: { signal?: AbortSignal }) => {
             events.push(`${label}:click:${roleOpts.name}`);
             calls.allAdsClicks += 1;
+            if (clickOpts?.signal?.aborted) throw new Error("aborted");
           },
         }),
       };
@@ -141,16 +150,36 @@ function makeFakePage(options: FakePageOptions, events: string[], label: string)
       return {
         count: async () => (options.exportPresent === false ? 0 : 1),
         first: () => ({
-          click: async () => {
+          click: async (clickOpts?: { signal?: AbortSignal }) => {
             events.push(`${label}:click:export`);
             calls.exportClicks += 1;
+            calls.exportClickSignals.push(clickOpts?.signal);
           },
         }),
       };
     },
-    waitForEvent: async (event: string, eventOpts: { timeout: number }) => {
+    waitForEvent: async (
+      event: string,
+      eventOpts: { timeout: number; signal?: AbortSignal }
+    ) => {
       events.push(`${label}:waitForEvent:${event}`);
       calls.downloadWaits.push(eventOpts.timeout);
+      calls.downloadSignals.push(eventOpts.signal);
+      // Honour the signal the way Playwright does, so an abort mid-wait is a
+      // real rejection here rather than a hang the test would hang on.
+      if (eventOpts.signal?.aborted) throw new Error("aborted");
+      if (options.holdDownload) {
+        // Park here until the test aborts. Deterministic: nothing else can
+        // advance the operation past this point, so the test controls exactly
+        // when the abort arrives.
+        await new Promise<void>((_resolve, reject) => {
+          eventOpts.signal?.addEventListener(
+            "abort",
+            () => reject(new Error("aborted")),
+            { once: true }
+          );
+        });
+      }
       return { path: async () => ("downloadPath" in options ? options.downloadPath : FIXTURE_CSV) };
     },
     close: async () => {
@@ -223,8 +252,77 @@ test("collection: builds the report URL from the Meta account id and navigates w
   ]);
   assert.deepEqual(
     created[0].calls.gotoOptions,
-    [{ waitUntil: "domcontentloaded", timeout: TIMEOUT_MS }],
+    [{ waitUntil: "domcontentloaded", timeout: TIMEOUT_MS, signal: undefined }],
     "domcontentloaded and the one navigation budget, exactly as before"
+  );
+});
+
+test("collection: the caller's abort signal reaches navigation, the view switch and the download wait", async () => {
+  const { context, created } = setup();
+  const controller = new AbortController();
+
+  await collectAdAccountOnContext(context, TARGET, {
+    ...OPTIONS,
+    signal: controller.signal,
+  });
+
+  const gotoOptions = created[0].calls.gotoOptions[0] as { signal?: AbortSignal };
+  assert.equal(
+    gotoOptions.signal,
+    controller.signal,
+    "goto receives the signal so navigation can be cancelled"
+  );
+  assert.equal(
+    created[0].calls.downloadSignals[0],
+    controller.signal,
+    "the download wait receives it too — that is where a collection spends most of its time"
+  );
+  assert.equal(
+    created[0].calls.exportClickSignals[0],
+    controller.signal,
+    "and the export click"
+  );
+});
+
+test("collection: an already-aborted signal opens no page at all", async () => {
+  const { context, calls } = setup();
+  const controller = new AbortController();
+  controller.abort();
+
+  await assert.rejects(
+    collectAdAccountOnContext(context, TARGET, { ...OPTIONS, signal: controller.signal }),
+    /aborted/i,
+    "an abort that arrived before scheduling must not start browser work"
+  );
+  assert.equal(calls.newPage, 0, "no page was opened for work nobody is waiting for");
+});
+
+test("collection: aborting mid-flight rejects, closes the page, and never touches the context", async () => {
+  const { context, calls, created } = setup({ holdDownload: true });
+  const controller = new AbortController();
+
+  // Parked inside the download wait — the long pole of a real collection — so
+  // the abort lands at a known point rather than racing the operation.
+  const collected = collectAdAccountOnContext(context, TARGET, {
+    ...OPTIONS,
+    signal: controller.signal,
+  });
+  await new Promise((r) => setImmediate(r));
+  controller.abort();
+
+  await assert.rejects(collected, /aborted/i);
+
+  assert.equal(created.length, 1, "the page that was opened is still released");
+  assert.equal(created[0].calls.close, 1, "closed exactly once, by the finally block");
+  assert.equal(
+    calls.close,
+    0,
+    "CRITICAL: the human's BrowserContext is never closed — abort must not cost them their Meta session"
+  );
+  assert.equal(
+    calls.pagesListed,
+    0,
+    "and the collection never even enumerated their pages, let alone touched one"
   );
 });
 
@@ -295,14 +393,62 @@ test("collection: returns the scraper's rows unchanged", async () => {
   assert.deepEqual(result[0], reference[0]);
 });
 
-test("collection: an account with no campaigns yields the scraper's empty result without inventing rows", async () => {
-  // The real scraper's "no export button" path returns []. The operation must
-  // pass that through rather than treating it as its own outcome.
-  const { context } = setup({ exportPresent: false });
+/**
+ * Meta's own literal for "this account/date range has nothing". The ONLY
+ * legitimate empty result, and it must stay a successful collection.
+ */
+const NO_DATA_CSV = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  "fixtures",
+  "meta-export-no-data.csv"
+);
+
+test("collection: a missing export control FAILS the collection instead of faking an empty account", async () => {
+  // This test used to assert the opposite — that a missing export button
+  // "passes the scraper's empty result through". That was the data-loss bug:
+  // a broken export became [], which the orchestrator records as a successful
+  // job with zero snapshots, indistinguishable from a real account with no
+  // campaigns. It now has to be a failure.
+  const { context, calls, created } = setup({ exportPresent: false });
+
+  await assert.rejects(
+    collectAdAccountOnContext(context, TARGET, OPTIONS),
+    (error: unknown) => {
+      assert.ok(
+        error instanceof CampaignExportUnavailableError,
+        "a typed export failure, not a generic throw and certainly not []"
+      );
+      assert.equal(error.reason, "export_control_unavailable");
+      return true;
+    }
+  );
+
+  assert.equal(created[0].calls.close, 1, "the page opened before the failure is still released");
+  assert.equal(calls.close, 0, "and the borrowed context is untouched");
+});
+
+test("collection: an export that produced no file FAILS, it is not an empty account", async () => {
+  const { context } = setup({ downloadPath: null });
+
+  await assert.rejects(
+    collectAdAccountOnContext(context, TARGET, OPTIONS),
+    (error: unknown) => {
+      assert.ok(error instanceof CampaignExportUnavailableError);
+      assert.equal(error.reason, "download_not_produced");
+      return true;
+    }
+  );
+});
+
+test("collection: Meta's \"No data available.\" is a SUCCESSFUL empty collection", async () => {
+  // The counterpart to the two tests above, and the distinction that matters:
+  // genuinely nothing to report is a normal, successful outcome.
+  const { context, created } = setup({ downloadPath: NO_DATA_CSV });
 
   const result = await collectAdAccountOnContext(context, TARGET, OPTIONS);
 
-  assert.deepEqual(result, []);
+  assert.deepEqual(result, [], "no rows, and that is not a failure");
+  assert.equal(created[0].calls.close, 1, "the page is still released on the empty path");
 });
 
 // ---------------------------------------------------------------------------

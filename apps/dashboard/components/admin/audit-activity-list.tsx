@@ -24,11 +24,11 @@ export function AuditActivityList({
     : null;
 
   return (
-    <section className="flex flex-col gap-4 rounded-lg border border-border bg-card p-4">
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex min-w-0 flex-col gap-1">
-          <h2 className="text-base font-semibold">{t.auditActivityTitle}</h2>
-          <p className="text-xs text-muted-foreground">
+    <section className="flex flex-col gap-(--s-4) rounded-lg border border-border bg-card p-(--s-4)">
+      <div className="flex items-start justify-between gap-(--s-2)">
+        <div className="flex min-w-0 flex-col gap-(--s-1)">
+          <h2 className="text-t1 font-semibold">{t.auditActivityTitle}</h2>
+          <p className="text-t-2 text-muted-foreground">
             {t.auditActivityDescription}
           </p>
         </div>
@@ -36,7 +36,7 @@ export function AuditActivityList({
       </div>
 
       {page.entries.length === 0 ? (
-        <div className="flex h-32 items-center justify-center rounded-lg border border-dashed bg-muted/40 text-sm text-muted-foreground">
+        <div className="flex h-32 items-center justify-center rounded-lg border border-dashed bg-muted/40 text-t-1 text-muted-foreground">
           {t.auditActivityEmpty}
         </div>
       ) : (
@@ -46,19 +46,19 @@ export function AuditActivityList({
               ? tpl(t.auditActivityByActor, { actor: entry.actorName })
               : t.auditActivityActorFallback;
             return (
-              <li key={entry.id} className="flex flex-col gap-1 py-3 first:pt-0 last:pb-0">
-                <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-                  <span className="text-sm font-medium text-foreground">
+              <li key={entry.id} className="flex flex-col gap-(--s-1) py-(--s-3) first:pt-0 last:pb-0">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-(--s-3) gap-y-(--s-1)">
+                  <span className="text-t-1 font-medium text-foreground">
                     {entry.actionLabel}
                   </span>
                   <time
                     dateTime={entry.createdAt.toISOString()}
-                    className="text-xs tabular-nums text-muted-foreground"
+                    className="text-t-2 tabular-nums text-muted-foreground"
                   >
                     {formatDateTime(lang, entry.createdAt)}
                   </time>
                 </div>
-                <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                <div className="flex flex-wrap items-baseline gap-x-(--s-2) gap-y-(--s-05) text-t-2 text-muted-foreground">
                   <span>{actorLabel}</span>
                   {entry.metadataSummary ? (
                     <>
@@ -76,7 +76,7 @@ export function AuditActivityList({
       )}
 
       {loadMoreHref && (!cursor || cursor !== page.nextCursor) ? (
-        <div className="flex justify-center pt-1">
+        <div className="flex justify-center pt-(--s-1)">
           <Button asChild variant="outline" size="sm">
             <Link href={loadMoreHref}>{t.auditActivityLoadMore}</Link>
           </Button>

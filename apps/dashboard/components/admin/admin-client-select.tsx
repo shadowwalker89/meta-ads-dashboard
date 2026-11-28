@@ -32,10 +32,10 @@ export function AdminClientSelect({
   }
 
   return (
-    <div className="flex min-w-0 flex-col gap-1.5">
+    <div className="flex min-w-0 flex-col gap-(--s-15)">
       <label
         htmlFor={id}
-        className="text-xs font-medium text-muted-foreground"
+        className="text-t-2 font-medium text-muted-foreground"
       >
         {t.adminSelectClient}
       </label>
@@ -43,7 +43,7 @@ export function AdminClientSelect({
         id={id}
         value={selectedClientId ?? ""}
         onChange={(e) => handleChange(e.target.value)}
-        className="h-8 w-full max-w-xs rounded-md border border-border bg-background px-2.5 text-sm focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 outline-none"
+        className="h-8 w-full max-w-xs rounded-md border border-border bg-background px-2.5 text-t-1 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 outline-none"
       >
         <option value="">{t.adminSelectClientPlaceholder}</option>
         {clients.map((client) => (

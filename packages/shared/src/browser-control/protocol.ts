@@ -65,6 +65,24 @@ export const BROWSER_CONTROL_ROUTES = {
    * opens. Loopback-only and grant-protected like every other control route.
    */
   collect: "/collect",
+  /**
+   * Hand an authorized caller the loopback endpoint of this connection's
+   * ALREADY OPEN browser, so a separate Collector process can drive a page on it
+   * instead of launching and signing into a second browser.
+   *
+   * This is the seam that keeps ownership where it belongs. Browser Control owns
+   * the browser, its display and its lifetime; the Collector owns the page it
+   * opens, the export, the parsing and the persistence. Nothing about Meta, ad
+   * accounts, campaigns or metrics crosses this boundary — the body carries a
+   * connection id and nothing else.
+   *
+   * The endpoint is a capability reference, not a credential, but Chromium's
+   * DevTools endpoint has no authentication of its own, so it is disclosed ONLY
+   * to a caller holding a service grant whose subject is this connection, and
+   * never to the Dashboard. The caller must `disconnect()` rather than `close()`
+   * when finished: closing would destroy the human's session.
+   */
+  attach: "/attach",
   /** Liveness/readiness probe. Reveals no connection data. */
   status: "/status",
   /** WebSocket upgrade for the noVNC viewer. */

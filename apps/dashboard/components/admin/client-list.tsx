@@ -27,7 +27,7 @@ export function ClientList({
   const { strings: t } = useDashboardLang();
 
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-(--s-4)">
       {canCreate && (
         <div>
           <Button onClick={onCreate}>{t.clientNew}</Button>
@@ -35,35 +35,35 @@ export function ClientList({
       )}
 
       {clients.length === 0 ? (
-        <div className="flex h-40 items-center justify-center rounded-lg border border-dashed bg-muted/40 text-sm text-muted-foreground">
+        <div className="flex h-40 items-center justify-center rounded-lg border border-dashed bg-muted/40 text-t-1 text-muted-foreground">
           {t.clientEmpty}
         </div>
       ) : (
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div className="grid gap-(--s-4) md:grid-cols-2 xl:grid-cols-3">
           {clients.map((client) => (
             <div
               key={client.id}
-              className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4"
+              className="flex flex-col gap-(--s-3) rounded-lg border border-border bg-card p-(--s-4)"
             >
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex flex-col gap-1">
+              <div className="flex items-start justify-between gap-(--s-2)">
+                <div className="flex flex-col gap-(--s-1)">
                   <span className="font-semibold">{client.name}</span>
-                  <span className="text-xs text-muted-foreground">
+                  <span className="text-t-2 text-muted-foreground">
                     {client.businessType}
                   </span>
                 </div>
                 <span
                   className={
                     client.isActive
-                      ? "rounded-full bg-emerald-500/15 px-2 py-0.5 text-xs font-medium text-emerald-600"
-                      : "rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground"
+                      ? "rounded-full bg-emerald-500/15 px-(--s-2) py-(--s-05) text-t-2 font-medium text-emerald-600"
+                      : "rounded-full bg-muted px-(--s-2) py-(--s-05) text-t-2 font-medium text-muted-foreground"
                   }
                 >
                   {client.isActive ? t.clientActive : t.clientInactive}
                 </span>
               </div>
 
-              <div className="flex flex-col gap-1 text-sm">
+              <div className="flex flex-col gap-(--s-1) text-t-1">
                 <span className="text-muted-foreground">
                   {t.clientPackageField}{" "}
                   <span className="text-foreground">
@@ -82,7 +82,7 @@ export function ClientList({
                 </span>
               </div>
 
-<div className="mt-auto flex gap-2">
+<div className="mt-auto flex gap-(--s-2)">
                 <Button
                   variant="outline"
                   size="sm"

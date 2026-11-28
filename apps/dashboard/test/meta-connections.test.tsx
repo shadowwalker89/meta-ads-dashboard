@@ -30,6 +30,35 @@ import {
 import { AUDIT_ACTIONS } from "@/lib/audit";
 import { DASHBOARD_STRINGS } from "@/lib/i18n/strings";
 import { buildNavItems } from "@/lib/navigation";
+import {
+  MetaConnectionManagement,
+  browserUiStateAfter,
+  browserUiStateLabel,
+  browserUiStateOf,
+  type BrowserUiState,
+} from "@/components/admin/meta-connection-management";
+import type { MetaConnectionEntry } from "@/lib/meta-connections";
+import { createElement } from "react";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import { mount, settle } from "./dom-harness";
+
+/**
+ * Any mention of the Browser Control status route in the component is a
+ * regression: the indicator is UI-local by construction, so a `/status` call
+ * would mean the "small / local" scope had been quietly widened.
+ */
+const BROWSER_CONTROL_ROUTES_FORBIDDEN = "(?:^|[^\\w-])/status(?:[^\\w-]|$)|BROWSER_CONTROL_ROUTES";
+
+function routerStub() {
+  return {
+    push() {},
+    replace() {},
+    refresh() {},
+    back() {},
+    forward() {},
+    prefetch() {},
+  } as never;
+}
 
 type Db = ReturnType<typeof openDatabase>;
 
@@ -538,4 +567,179 @@ test("reconnect: after reconnecting, the existing verify/browser gates are avail
     "and can again once reconnected"
   );
   db.close();
+});
+
+// ---------------------------------------------------------------------------
+// Browser runtime indicator (UI-local, ephemeral)
+//
+// Close Browser does not — and must not — change any MetaConnection DB field:
+// readiness is durable verification, browser runtime is a separate ephemeral
+// fact. So the indicator cannot be tested by writing rows. It is tested where
+// the behaviour actually lives: the pure state fold, and what the component
+// renders from it.
+//
+// There is deliberately no Browser Control status call, no polling and no
+// persistence here. Asserting the absence of those is part of the contract.
+// ---------------------------------------------------------------------------
+
+test("browser runtime: a successful Open records 'open' and a successful Close records 'closed'", () => {
+  assert.equal(browserUiStateAfter("unknown", "opened"), "open");
+  assert.equal(browserUiStateAfter("open", "closed"), "closed");
+  assert.equal(browserUiStateAfter("unknown", "closed"), "closed");
+});
+
+test("browser runtime: a failed action changes nothing", () => {
+  // The browser was neither opened nor closed, so the last shown state stands.
+  // An error must never imply a transition that did not happen.
+  assert.equal(browserUiStateAfter("unknown", "failed"), "unknown");
+  assert.equal(browserUiStateAfter("open", "failed"), "open", "a failed close must not hide a real open browser");
+  assert.equal(browserUiStateAfter("closed", "failed"), "closed", "a failed open must not claim a closed browser");
+});
+
+test("browser runtime: an untouched connection reads 'unknown', never an inferred value", () => {
+  assert.equal(browserUiStateOf({}, "conn-1"), "unknown");
+  assert.equal(browserUiStateOf({ "conn-2": "closed" }, "conn-1"), "unknown");
+  assert.equal(browserUiStateOf({ "conn-1": "closed" }, "conn-1"), "closed");
+});
+
+test("browser runtime: state labels are distinct per value and come from i18n", () => {
+  const t = DASHBOARD_STRINGS.fa;
+  assert.equal(browserUiStateLabel("unknown", t), t.metaConnectionsBrowserUnknown);
+  assert.equal(browserUiStateLabel("open", t), t.metaConnectionsBrowserOpen);
+  assert.equal(browserUiStateLabel("closed", t), t.metaConnectionsBrowserClosed);
+  // Three distinct labels, so the badge can never collapse two states into one.
+  assert.equal(
+    new Set([
+      browserUiStateLabel("unknown", t),
+      browserUiStateLabel("open", t),
+      browserUiStateLabel("closed", t),
+    ]).size,
+    3
+  );
+});
+
+test("browser runtime: the indicator is independent of every readiness field", () => {
+  // Readiness is a pure function of three DB fields, and browser runtime is
+  // not among them. Both directions are asserted: closing a browser cannot
+  // make a connection unready, and no browser state can make it ready.
+  const verifiedAt = new Date("2026-08-01T00:00:00.000Z");
+  const ready = {
+    id: "conn-1",
+    name: "Fixture",
+    identityLabel: null,
+    status: "unverified",
+    provisioningState: "connected",
+    campaignReportingEnabled: true,
+    browserIntent: "never_opened",
+    browserGeneration: 0,
+    createdByUserId: null,
+    profileId: "profile-1",
+    lastVerifiedAt: verifiedAt,
+    createdAt: verifiedAt,
+    updatedAt: verifiedAt,
+  } as const;
+
+  assert.equal(isMetaConnectionReady(ready), true);
+  const ALL_BROWSER_STATES: readonly BrowserUiState[] = ["unknown", "open", "closed"];
+  // Every possible browser state, and readiness is untouched by all of them.
+  for (const outcome of ["opened", "closed", "failed"] as const) {
+    const browserState = browserUiStateAfter("unknown", outcome);
+    assert.ok(ALL_BROWSER_STATES.includes(browserState));
+    assert.equal(
+      isMetaConnectionReady(ready),
+      true,
+      `browser=${browserState} must not change readiness`
+    );
+  }
+  // browser_intent is NOT the source of the indicator, so even a row claiming
+  // an operator intent reads 'unknown' here.
+  assert.equal(browserUiStateOf({}, ready.id), "unknown");
+});
+
+test("browser runtime: the component reads no runtime source of truth", () => {
+  // Structural guarantee, asserted against the source. The indicator may only
+  // come from local component state, so it can never be mistaken for an
+  // authoritative server fact.
+  const source = readFileSync(
+    join(import.meta.dirname, "../components/admin/meta-connection-management.tsx"),
+    "utf8"
+  );
+
+  // No Browser Control status endpoint, no polling, no new protocol route.
+  assert.ok(!/connection-status|connectionStatus/.test(source), "no per-connection status route");
+  assert.ok(!/setInterval|setTimeout\(|refetchInterval/.test(source), "no polling");
+  assert.ok(
+    !new RegExp(BROWSER_CONTROL_ROUTES_FORBIDDEN).test(source),
+    "does not call the Browser Control /status route"
+  );
+
+  // Never derived from the fields that carry verification, or from the
+  // unwired intent/generation columns.
+  assert.ok(
+    !/browserUiStateOf\(browserStates,\s*connection\.id\)[\s\S]{0,80}(browserIntent|browserGeneration|provisioningState|lastVerifiedAt)/.test(source),
+    "browser state is not derived from readiness or intent fields"
+  );
+  assert.ok(
+    !/(browserIntent|browserGeneration)\s*[,)]/.test(source.replace(/^\s*browser(Intent|Generation):.*$/gm, "")),
+    "does not read browser_intent / browser_generation"
+  );
+});
+
+test("browser runtime: the readiness badge and the browser indicator render side by side", async () => {
+  const verifiedAt = new Date("2026-08-01T00:00:00.000Z");
+  const entry = {
+    id: "conn-1",
+    name: "Fixture",
+    identityLabel: null,
+    status: "unverified",
+    provisioningState: "connected",
+    campaignReportingEnabled: true,
+    browserIntent: "never_opened",
+    browserGeneration: 0,
+    createdByUserId: null,
+    profileId: "profile-1",
+    lastVerifiedAt: verifiedAt,
+    createdAt: verifiedAt,
+    updatedAt: verifiedAt,
+    adAccounts: [],
+  } as unknown as MetaConnectionEntry;
+
+  const harness = await mount(
+    createElement(
+      AppRouterContext.Provider,
+      { value: routerStub() },
+      createElement(MetaConnectionManagement, { connections: [entry], unassignedAdAccounts: [] })
+    )
+  );
+  await settle();
+  const html = harness.container.innerHTML;
+  const t = DASHBOARD_STRINGS.fa;
+
+  // Readiness still reads exactly as before, and is NOT softened by the
+  // browser being unknown.
+  assert.match(html, /تأیید‌شده، آماده/, "readiness badge is unchanged");
+  assert.match(html, new RegExp(t.metaConnectionsBrowserTitle));
+  assert.match(html, new RegExp(t.metaConnectionsBrowserUnknown), "starts unknown");
+
+  // The reporting switch is untouched and still operable.
+  assert.match(html, new RegExp(t.metaConnectionsReportingTitle));
+
+  await harness.cleanup();
+});
+
+test("browser runtime: Campaign Reporting keeps working while the browser is closed", () => {
+  // The semantic rule from the requirement: closing a browser must not disable
+  // reporting, and reporting is unaffected by browser runtime entirely.
+  const t = DASHBOARD_STRINGS.fa;
+  assert.match(t.metaConnectionsBrowserHint, /گزارش‌گیری/, "the hint states reporting is unaffected");
+  assert.notEqual(t.metaConnectionsBrowserClosed, t.metaConnectionsReportingStopped);
+  assert.notEqual(t.metaConnectionsBrowserClosed, t.metaConnectionsVerified);
+  // 'closed' must not reuse any readiness/reporting vocabulary.
+  for (const other of [
+    t.metaConnectionsVerified,
+    t.metaConnectionsReportingStopped,
+    t.metaConnectionsReportingRunning,
+  ]) {
+    assert.notEqual(t.metaConnectionsBrowserClosed, other);
+  }
 });

@@ -50,7 +50,7 @@ export function DataExportButton({ period }: { period: ReportingPeriod }) {
   };
 
   return (
-    <div className="flex flex-col items-start gap-1.5">
+    <div className="flex flex-col items-start gap-(--s-15)">
       <Button
         type="button"
         variant="outline"
@@ -62,12 +62,10 @@ export function DataExportButton({ period }: { period: ReportingPeriod }) {
         {status === "loading" ? t.exportLoading : t.exportIdle}
       </Button>
       {status === "success" ? (
-        <p className="text-xs text-emerald-600 dark:text-emerald-400">
-          {t.exportSuccess}
-        </p>
+        <p className="text-t-2 text-positive">{t.exportSuccess}</p>
       ) : null}
       {status === "error" ? (
-        <p className="text-xs text-destructive">{t.exportError}</p>
+        <p className="text-t-2 text-destructive">{t.exportError}</p>
       ) : null}
     </div>
   );

@@ -100,7 +100,7 @@ function pricingToDraft(input: PackagePricingDefaults | undefined): PricingDraft
 }
 
 const inputClass =
-  "h-9 w-full rounded-md border border-border bg-background px-3 text-sm focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 outline-none";
+  "h-9 w-full rounded-md border border-border bg-background px-(--s-3) text-t-1 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 outline-none";
 
 export function PackageForm({
   mode,
@@ -219,9 +219,9 @@ export function PackageForm({
   }
 
   return (
-    <section className="flex flex-col gap-4 rounded-lg border border-border bg-card p-4">
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-base font-semibold">
+    <section className="flex flex-col gap-(--s-4) rounded-lg border border-border bg-card p-(--s-4)">
+      <div className="flex items-center justify-between gap-(--s-2)">
+        <h2 className="text-t1 font-semibold">
           {mode === "create"
             ? t.packageNew
             : tpl(t.pkgEditTitle, { name: initial?.name ?? "" })}
@@ -231,15 +231,15 @@ export function PackageForm({
         </Button>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <div className="flex flex-col gap-2">
-          <label htmlFor="pkg-name" className="text-sm font-medium text-muted-foreground">
+      <div className="grid gap-(--s-4) lg:grid-cols-2">
+        <div className="flex flex-col gap-(--s-2)">
+          <label htmlFor="pkg-name" className="text-t-1 font-medium text-muted-foreground">
             {t.pkgNameLabel}
           </label>
           <input id="pkg-name" value={name} onChange={setString(setName)} className={inputClass} />
         </div>
-        <div className="flex flex-col gap-2">
-          <label htmlFor="pkg-code" className="text-sm font-medium text-muted-foreground">
+        <div className="flex flex-col gap-(--s-2)">
+          <label htmlFor="pkg-code" className="text-t-1 font-medium text-muted-foreground">
             {t.pkgCodeLabel}
           </label>
           <input
@@ -250,13 +250,13 @@ export function PackageForm({
             className={inputClass}
           />
           {!codeValid && (
-            <p className="text-xs text-destructive">{t.pkgCodeRequired}</p>
+            <p className="text-t-2 text-destructive">{t.pkgCodeRequired}</p>
           )}
         </div>
       </div>
 
-      <div className="flex flex-col gap-2">
-        <label htmlFor="pkg-description" className="text-sm font-medium text-muted-foreground">
+      <div className="flex flex-col gap-(--s-2)">
+        <label htmlFor="pkg-description" className="text-t-1 font-medium text-muted-foreground">
           {t.pkgDescriptionLabel}
         </label>
         <input
@@ -267,9 +267,9 @@ export function PackageForm({
         />
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="flex flex-col gap-2">
-          <label htmlFor="pkg-frequency" className="text-sm font-medium text-muted-foreground">
+      <div className="grid gap-(--s-4) sm:grid-cols-2 xl:grid-cols-4">
+        <div className="flex flex-col gap-(--s-2)">
+          <label htmlFor="pkg-frequency" className="text-t-1 font-medium text-muted-foreground">
             {t.pkgCollectionFrequency}
           </label>
           <input
@@ -282,8 +282,8 @@ export function PackageForm({
             className={inputClass}
           />
         </div>
-        <div className="flex flex-col gap-2">
-          <label htmlFor="pkg-max-accounts" className="text-sm font-medium text-muted-foreground">
+        <div className="flex flex-col gap-(--s-2)">
+          <label htmlFor="pkg-max-accounts" className="text-t-1 font-medium text-muted-foreground">
             {t.pkgMaxAdAccounts}
           </label>
           <input
@@ -297,8 +297,8 @@ export function PackageForm({
             className={inputClass}
           />
         </div>
-        <div className="flex flex-col gap-2">
-          <label htmlFor="pkg-max-campaigns" className="text-sm font-medium text-muted-foreground">
+        <div className="flex flex-col gap-(--s-2)">
+          <label htmlFor="pkg-max-campaigns" className="text-t-1 font-medium text-muted-foreground">
             {t.pkgMaxCampaigns}
           </label>
           <input
@@ -312,8 +312,8 @@ export function PackageForm({
             className={inputClass}
           />
         </div>
-        <div className="flex flex-col gap-2">
-          <label htmlFor="pkg-retention" className="text-sm font-medium text-muted-foreground">
+        <div className="flex flex-col gap-(--s-2)">
+          <label htmlFor="pkg-retention" className="text-t-1 font-medium text-muted-foreground">
             {t.pkgRetentionDays}
           </label>
           <input
@@ -329,20 +329,20 @@ export function PackageForm({
         </div>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <fieldset className="flex flex-col gap-3 rounded-lg border border-border p-4">
-          <legend className="px-2 text-sm font-semibold">{t.pkgDefaultKpis}</legend>
+      <div className="grid gap-(--s-4) lg:grid-cols-2">
+        <fieldset className="flex flex-col gap-(--s-3) rounded-lg border border-border p-(--s-4)">
+          <legend className="px-(--s-2) text-t-1 font-semibold">{t.pkgDefaultKpis}</legend>
           {KPI_GROUPS.map((group) => {
             const groupKpis = KPI_CATALOG.filter((def) => def.group === group.key);
             return (
-              <div key={group.key} className="flex flex-col gap-1.5">
-                <p className="text-xs font-medium text-muted-foreground">
+              <div key={group.key} className="flex flex-col gap-(--s-15)">
+                <p className="text-t-2 font-medium text-muted-foreground">
                   {KPI_GROUP_LABELS_EN[group.key]}
                 </p>
                 {groupKpis.map((definition) => (
                   <label
                     key={definition.key}
-                    className="flex cursor-pointer items-center gap-2 text-sm"
+                    className="flex cursor-pointer items-center gap-(--s-2) text-t-1"
                   >
                     <input
                       type="checkbox"
@@ -358,10 +358,10 @@ export function PackageForm({
           })}
         </fieldset>
 
-        <div className="flex flex-col gap-4">
-          <fieldset className="flex flex-col gap-2 rounded-lg border border-border p-4">
-            <legend className="px-2 text-sm font-semibold">{t.pkgFeatures}</legend>
-            <label className="flex cursor-pointer items-center gap-2 text-sm">
+        <div className="flex flex-col gap-(--s-4)">
+          <fieldset className="flex flex-col gap-(--s-2) rounded-lg border border-border p-(--s-4)">
+            <legend className="px-(--s-2) text-t-1 font-semibold">{t.pkgFeatures}</legend>
+            <label className="flex cursor-pointer items-center gap-(--s-2) text-t-1">
               <input
                 type="checkbox"
                 checked={features.charts}
@@ -370,7 +370,7 @@ export function PackageForm({
               />
               {t.featureCharts}
             </label>
-            <label className="flex cursor-pointer items-center gap-2 text-sm">
+            <label className="flex cursor-pointer items-center gap-(--s-2) text-t-1">
               <input
                 type="checkbox"
                 checked={features.dataExport}
@@ -379,7 +379,7 @@ export function PackageForm({
               />
               {t.featureDataExport}
             </label>
-            <label className="flex cursor-pointer items-center gap-2 text-sm">
+            <label className="flex cursor-pointer items-center gap-(--s-2) text-t-1">
               <input
                 type="checkbox"
                 checked={features.advancedReporting}
@@ -390,14 +390,14 @@ export function PackageForm({
             </label>
           </fieldset>
 
-          <fieldset className="flex flex-col gap-3 rounded-lg border border-border p-4">
-            <legend className="px-2 text-sm font-semibold">{t.pkgPricingDefaults}</legend>
+          <fieldset className="flex flex-col gap-(--s-3) rounded-lg border border-border p-(--s-4)">
+            <legend className="px-(--s-2) text-t-1 font-semibold">{t.pkgPricingDefaults}</legend>
             {PRICABLE_METRICS.map((metric) => (
-              <div key={metric} className="flex flex-col gap-1.5">
-                <p className="text-xs font-medium text-muted-foreground">
+              <div key={metric} className="flex flex-col gap-(--s-15)">
+                <p className="text-t-2 font-medium text-muted-foreground">
                   {getAdminKpiTitle(metric)}
                 </p>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-3 gap-(--s-2)">
                   <input
                     type="number"
                     min="0"
@@ -441,15 +441,15 @@ export function PackageForm({
         </div>
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-(--s-3)">
         <Button onClick={handleSave} disabled={!canSave}>
           {saveState.status === "saving" ? t.clientCreateSaving : t.pkgSave}
         </Button>
         {saveState.status === "success" && (
-          <p className="text-sm text-emerald-600">{t.pkgSaved}</p>
+          <p className="text-t-1 text-emerald-600">{t.pkgSaved}</p>
         )}
         {saveState.status === "error" && (
-          <p className="text-sm text-destructive">{saveState.message}</p>
+          <p className="text-t-1 text-destructive">{saveState.message}</p>
         )}
       </div>
     </section>

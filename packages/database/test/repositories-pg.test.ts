@@ -1,11 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import type { DashboardKpiKey } from "@repo/shared";
+import Database from "better-sqlite3";
+import type { DashboardKpiKey, MetaConnectionAbortablePriorIntent } from "@repo/shared";
 import {
   openPostgresDatabase,
   type PostgresDatabase,
 } from "../src/client-pg.js";
+import { runMigrations } from "../src/migrations/migrate.js";
 import { runPostgresMigrations } from "../src/migrations-pg/migrate-pg.js";
 import {
   PgAdminAssignmentRepository,
@@ -22,6 +24,7 @@ import {
   PgCampaignAssignmentRepository,
   PgMetaConnectionRepository,
 } from "../src/index.js";
+import { SqliteMetaConnectionRepository } from "../src/repositories/meta-connection.repository.sqlite.js";
 import {
   bigIntColumn,
   jsonbColumn,
@@ -51,6 +54,216 @@ test("pg convert: timestamps parse to valid Dates; JSONB tolerates parsed and te
   assert.deepEqual(jsonbColumn<Record<string, unknown>>(payload), payload);
   assert.deepEqual(jsonbColumn<Record<string, unknown>>('{"source":"demo"}'), payload);
   assert.equal(jsonbColumn(null), null);
+});
+
+// ---------------------------------------------------------------------------
+// abortBrowserOpen contract checks — UNGATED, and they never open a pool.
+//
+// These two tests use a RECORDING PostgresDatabase stub (the same shape as the
+// collector's fakePostgres) plus an in-memory SQLite database. TEST_DATABASE_URL
+// is neither read nor required, no connection is opened, and no PostgreSQL
+// server is contacted — they pass with or without any database present.
+//
+// WHAT THIS PROVES: the SQL text this repository generates, the parameters it
+// binds, and the control flow around the result — including what it does NOT
+// call after a fenced write.
+//
+// WHAT THIS DOES NOT PROVE: that PostgreSQL accepts and executes that SQL as
+// intended. Nothing here is evidence about live PostgreSQL behaviour; only the
+// TEST_DATABASE_URL-gated tests above can establish that. Read a green run of
+// this section as "the generated statement is what we think it is", never as
+// "PostgreSQL ran it successfully".
+// ---------------------------------------------------------------------------
+
+interface RecordedStatement {
+  text: string;
+  values: readonly unknown[];
+}
+
+/**
+ * Records every statement instead of executing it. `affectedRows` is what the
+ * guard-detection branch will observe, so a fenced write (0) and a matching one
+ * (1) can both be driven without a database.
+ */
+function recordingPostgres(
+  affectedRows: number,
+  row: Record<string, unknown> | null = null
+): { db: PostgresDatabase; statements: RecordedStatement[]; selectCount: () => number } {
+  const statements: RecordedStatement[] = [];
+  let selects = 0;
+  const db: PostgresDatabase = {
+    pool: {} as PostgresDatabase["pool"],
+    query: async () => [],
+    queryOne: async (text: string) => {
+      selects += 1;
+      statements.push({ text, values: [] });
+      return row as never;
+    },
+    execute: async (text: string, values: readonly unknown[] = []) => {
+      statements.push({ text, values });
+      return affectedRows;
+    },
+    close: async () => {},
+  };
+  return { db, statements, selectCount: () => selects };
+}
+
+/** A meta_connections row as node-postgres would deliver it. `browser_generation`
+ *  is a STRING here on purpose: int8 arrives that way, so the mapping is
+ *  exercised rather than bypassed by a convenient number. */
+function metaConnectionRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: "connection-1",
+    name: "Recorded",
+    identity_label: null,
+    status: "unverified",
+    provisioning_state: "draft",
+    campaign_reporting_enabled: false,
+    browser_intent: "never_opened",
+    browser_generation: "2",
+    created_by_user_id: null,
+    profile_id: "profile-recorded",
+    last_verified_at: null,
+    created_at: new Date("2026-01-01T00:00:00.000Z"),
+    updated_at: new Date("2026-01-02T00:00:00.000Z"),
+    ...overrides,
+  };
+}
+
+/** Collapses whitespace and unifies the two placeholder styles so the PG and
+ *  SQLite statements can be compared as one string. */
+function normalizeSql(text: string): string {
+  return text.replace(/\$\d+/g, "?").replace(/\s+/g, " ").trim();
+}
+
+/** Records statements prepared against an in-memory SQLite database. Mirrors the
+ *  helper of the same name in meta-connection-repository.test.ts; it is repeated
+ *  rather than imported because importing a test file would register its tests
+ *  a second time. */
+function captureSqliteStatements(db: Database.Database): string[] {
+  const statements: string[] = [];
+  const original = db.prepare.bind(db);
+  const patched = db as unknown as { prepare: Database.Database["prepare"] };
+  patched.prepare = ((text: string) => {
+    statements.push(text);
+    return original(text);
+  }) as unknown as Database.Database["prepare"];
+  return statements;
+}
+
+test("pg abortBrowserOpen: generated SQL matches SQLite statement for statement, and binds the guard in order", async () => {
+  // PG first: the guard must require the id, the expected generation AND the
+  // row still being operator_opened, with intent and generation written by the
+  // same statement.
+  const pg = recordingPostgres(1, metaConnectionRow());
+  const pgRepo = new PgMetaConnectionRepository(pg.db);
+  const aborted = await pgRepo.abortBrowserOpen("connection-1", 1, "operator_stopped");
+
+  const writes = pg.statements.filter((s) => /^\s*UPDATE/i.test(s.text));
+  assert.equal(writes.length, 1, "the whole abort is ONE statement");
+  const [write] = writes;
+  assert.match(write.text, /SET browser_intent = \$1/);
+  assert.match(write.text, /browser_generation = browser_generation \+ 1/);
+  assert.match(write.text, /WHERE id = \$2/);
+  assert.match(write.text, /AND browser_generation = \$3/);
+  assert.match(write.text, /AND browser_intent = 'operator_opened'/);
+  assert.equal(
+    write.values[0],
+    "operator_stopped",
+    "$1 is the restored prior intent"
+  );
+  assert.equal(write.values[1], "connection-1", "$2 is the expected row id");
+  assert.equal(write.values[2], 1, "$3 is the expected generation");
+  assert.ok(write.values[3] instanceof Date, "$4 is the updated_at stamp");
+  assert.equal(aborted?.browserGeneration, 2, "the int8 generation is mapped back to a number");
+
+  // Then SQLite, for real, on an in-memory database: the same statement must come
+  // out. Two providers drifting here is exactly the failure this pins.
+  const sqlite = new Database(":memory:");
+  sqlite.pragma("foreign_keys = ON");
+  runMigrations(sqlite);
+  const sqliteRepo = new SqliteMetaConnectionRepository(sqlite);
+  const connection = await sqliteRepo.create({
+    name: "Parity", identityLabel: null, profileId: "profile-parity",
+  });
+  const opened = await sqliteRepo.beginBrowserOpen(connection.id);
+  const statements = captureSqliteStatements(sqlite);
+  await sqliteRepo.abortBrowserOpen(connection.id, opened.browserGeneration, "operator_stopped");
+
+  const sqliteUpdates = statements.filter((sql) => /^\s*UPDATE/i.test(sql));
+  assert.equal(sqliteUpdates.length, 1, "SQLite also writes exactly once");
+  assert.equal(
+    normalizeSql(sqliteUpdates[0]),
+    normalizeSql(write.text),
+    "both providers must generate the identical conditional UPDATE"
+  );
+  sqlite.close();
+});
+
+test("pg abortBrowserOpen: a fenced write returns null without re-reading, and a matching write returns the row", async () => {
+  // Fenced: zero affected rows. The method must NOT re-read the row, because
+  // "fenced out" is not the same answer as "here is the row you wanted" and a
+  // caller must be forced to re-read for itself.
+  const fenced = recordingPostgres(0);
+  const fencedRepo = new PgMetaConnectionRepository(fenced.db);
+  assert.equal(
+    await fencedRepo.abortBrowserOpen("connection-1", 7, "never_opened"),
+    null,
+    "zero affected rows is a refusal, never a retryable outcome"
+  );
+  assert.equal(
+    fenced.selectCount(),
+    0,
+    "a refused abort must not issue a follow-up SELECT"
+  );
+  assert.equal(fenced.statements.length, 1, "the conditional UPDATE was the only statement");
+
+  // Matching: one affected row, then a read that maps the new state.
+  const matched = recordingPostgres(1, metaConnectionRow());
+  const matchedRepo = new PgMetaConnectionRepository(matched.db);
+  const row = await matchedRepo.abortBrowserOpen("connection-1", 1, "operator_stopped");
+  assert.ok(row, "a matching write returns the updated row");
+  assert.equal(row?.browserIntent, "never_opened");
+  assert.equal(row?.browserGeneration, 2);
+  assert.equal(matched.selectCount(), 1, "and exactly one read follows the write");
+});
+
+test("pg abortBrowserOpen: operator_opened is refused before any statement is issued", async () => {
+  // No SQL may run for an illegal rollback target, on either provider: the point
+  // of the check is that the write never reaches the database at all.
+  const pg = recordingPostgres(1, metaConnectionRow());
+  const repo = new PgMetaConnectionRepository(pg.db);
+
+// Compile-time half: `operator_opened` is not assignable to the parameter. If the
+  // type is ever widened back, this directive becomes unused and the typecheck
+  // fails.
+  await assert.rejects(
+    () =>
+      repo.abortBrowserOpen(
+        "connection-1",
+        1,
+        // @ts-expect-error operator_opened must never be accepted as a rollback target
+        "operator_opened"
+      ),
+    /priorIntent must be/
+  );
+
+  // And the same value arriving with the type checker bypassed entirely.
+  const forged = "operator_opened" as unknown as MetaConnectionAbortablePriorIntent;
+await assert.rejects(
+    () => repo.abortBrowserOpen("connection-1", 1, forged),
+    /priorIntent must be/
+  );
+
+  // A value outside the domain is refused identically — no coercion, no default.
+  const nonsense = "operator_maybe" as unknown as MetaConnectionAbortablePriorIntent;
+  await assert.rejects(
+    () => repo.abortBrowserOpen("connection-1", 1, nonsense),
+    /priorIntent must be/
+  );
+
+  assert.deepEqual(pg.statements, [], "not one statement was prepared or executed");
+  assert.equal(pg.selectCount(), 0, "and no read either");
 });
 
 // ---------------------------------------------------------------------------
@@ -223,6 +436,167 @@ test(
         reopened.campaignReportingEnabled,
         true,
         "verification transitions must not stop reporting on PG either"
+      );
+    } finally {
+      await db.close();
+    }
+  }
+);
+
+test(
+  "pg meta connections: browser intent parity with the SQLite provider",
+  pgTestOptions,
+  async () => {
+    const db = await freshMigratedDb();
+    try {
+      const connections = new PgMetaConnectionRepository(db);
+      const profileId = randomUUID();
+      const connection = await connections.create({
+        name: "PG Browser",
+        identityLabel: null,
+        profileId,
+      });
+
+      // Fail-closed on create, identical to SQLite.
+      assert.equal(connection.browserIntent, "never_opened");
+      assert.equal(connection.browserGeneration, 0);
+
+      // findByProfileId must map the new columns on this path too, and must be
+      // the single-winner lookup the UNIQUE constraint promises.
+      const byProfile = await connections.findByProfileId(profileId);
+      assert.equal(byProfile?.id, connection.id);
+      assert.equal(byProfile?.browserIntent, "never_opened");
+      assert.equal(byProfile?.browserGeneration, 0);
+      assert.equal(await connections.findByProfileId(randomUUID()), null);
+
+      // Intent and generation move together.
+      const opened = await connections.beginBrowserOpen(connection.id);
+      assert.equal(opened.browserIntent, "operator_opened");
+      assert.equal(opened.browserGeneration, 1);
+      const stopped = await connections.beginBrowserStop(connection.id);
+      assert.equal(stopped.browserIntent, "operator_stopped");
+      assert.equal(stopped.browserGeneration, 2);
+
+      // A repeated Stop still advances the counter — the PG twin of the
+      // SQLite test, because the ABA guard depends on it here too.
+      const repeatedStop = await connections.beginBrowserStop(connection.id);
+      assert.equal(repeatedStop.browserGeneration, 3);
+
+      // A definitive failure restores the PRIOR intent, preserving an explicit
+      // operator_stopped rather than flattening it to never_opened.
+      const reopened = await connections.beginBrowserOpen(connection.id);
+      assert.equal(reopened.browserIntent, "operator_opened");
+      const aborted = await connections.abortBrowserOpen(
+        connection.id,
+        reopened.browserGeneration,
+        "operator_stopped"
+      );
+      assert.ok(aborted, "a current-generation abort must apply on PG");
+      assert.equal(aborted.browserIntent, "operator_stopped", "PG must preserve the prior Stop too");
+      assert.equal(aborted.browserGeneration, 5, "the abort advances the epoch on PG as well");
+
+      // ABA: a stale abort must not overwrite a newer Stop or Open.
+      const staleOpen = await connections.beginBrowserOpen(connection.id);
+      assert.equal(staleOpen.browserGeneration, 6);
+      await connections.beginBrowserStop(connection.id); // -> 7
+      const fenced = await connections.abortBrowserOpen(
+        connection.id,
+        staleOpen.browserGeneration,
+        "never_opened"
+      );
+      assert.equal(fenced, null, "a stale abort must be fenced out on PG");
+      const afterFence = await connections.findById(connection.id);
+      assert.equal(afterFence?.browserIntent, "operator_stopped", "the newer Stop survives");
+      assert.equal(afterFence?.browserGeneration, 7, "the fenced abort moved nothing");
+
+      // The generation is not the only guard. Here it matches EXACTLY, and the
+      // write is still refused because the row is `operator_stopped` — there is
+      // no Open left to unwind. PG must refuse this for the same reason SQLite
+      // does, not merely by the accident of a generation mismatch.
+      assert.equal(
+        await connections.abortBrowserOpen(connection.id, 7, "never_opened"),
+        null,
+        "a matching generation on a stopped row must still be refused on PG"
+      );
+      assert.equal(
+        (await connections.findById(connection.id))?.browserIntent,
+        "operator_stopped",
+        "the live Stop survives the refused abort"
+      );
+      assert.equal((await connections.findById(connection.id))?.browserGeneration, 7);
+
+      // BIGINT precision: the generation must round-trip through the int8
+      // wire format (node-postgres returns it as a STRING) exactly, and a value
+      // beyond INT4 must survive rather than being truncated or lost.
+      await db.execute(
+        "UPDATE meta_connections SET browser_generation = $1 WHERE id = $2",
+        [5_000_000_000, connection.id]
+      );
+      const big = await connections.findById(connection.id);
+      assert.equal(
+        big?.browserGeneration,
+        5_000_000_000,
+        "a generation beyond INT4 must survive the BIGINT round-trip exactly"
+      );
+      assert.equal(
+        typeof big?.browserGeneration,
+        "number",
+        "and must be converted to a JS number, not handed back as a string"
+      );
+
+      // The conditional guard is evaluated numerically, not lexicographically:
+      // an abort using the exact large generation applies, a stale one does not.
+      // An Open is taken first so the intent predicate is satisfied — otherwise
+      // this would be refused for the wrong reason and would prove nothing
+      // about BIGINT comparison.
+      const bigOpen = await connections.beginBrowserOpen(connection.id); // -> 5_000_000_001
+      assert.equal(bigOpen.browserGeneration, 5_000_000_001);
+      const bigAbort = await connections.abortBrowserOpen(
+        connection.id,
+        bigOpen.browserGeneration,
+        "never_opened"
+      );
+      assert.ok(bigAbort, "the exact large generation must match");
+      assert.equal(bigAbort.browserGeneration, 5_000_000_002);
+      // Re-Open so the intent predicate holds again, isolating the stale
+      // generation as the single reason the next abort is refused.
+      await connections.beginBrowserOpen(connection.id); // -> 5_000_000_003
+      assert.equal(
+        await connections.abortBrowserOpen(connection.id, 5_000_000_001, "never_opened"),
+        null,
+        "the stale large generation must be rejected"
+      );
+
+      // Non-interference, matching the SQLite assertions.
+      await connections.beginBrowserOpen(connection.id);
+      await connections.updateProvisioningState(connection.id, "connected", new Date());
+      await connections.updateCampaignReporting(connection.id, true);
+      const before = await connections.findById(connection.id);
+      const after = await connections.beginBrowserStop(connection.id);
+      assert.equal(after.status, "unverified", "browser writes must not move status");
+      assert.equal(after.provisioningState, "connected", "or provisioningState");
+      assert.equal(
+        after.campaignReportingEnabled,
+        true,
+        "browser intent must not stop collection on PG either"
+      );
+      assert.ok(before?.lastVerifiedAt, "verification timestamp still present");
+      assert.equal(
+        after.lastVerifiedAt?.toISOString(),
+        before?.lastVerifiedAt?.toISOString(),
+        "lastVerifiedAt untouched by browser writes"
+      );
+
+      // operator_opened is not a legal rollback target on PG either, and it must
+      // be refused by the runtime guard before any statement is issued.
+      await assert.rejects(
+        () =>
+          connections.abortBrowserOpen(
+            connection.id,
+            after.browserGeneration,
+            "operator_opened" as unknown as MetaConnectionAbortablePriorIntent
+          ),
+        /priorIntent must be/
       );
     } finally {
       await db.close();
@@ -934,6 +1308,41 @@ test(
         await repo.findByAdAccountAndLabel(ids.adAccountId, "no-such-label"),
         null
       );
+
+      // findByAdAccountAndMetaCampaignId — provider parity with SQLite.
+      const META_ID = "1200123456789012";
+      const withMetaId = await repo.create({
+        adAccountId: ids.adAccountId,
+        name: "Renamed Later",
+        objective: "REACH",
+        status: "ACTIVE",
+        scrapedLabel: "original-label",
+        metaCampaignId: META_ID,
+      });
+      assert.equal(
+        (await repo.findByAdAccountAndMetaCampaignId(ids.adAccountId, META_ID))?.id,
+        withMetaId.id
+      );
+      await repo.update(withMetaId.id, { name: "Renamed Later" });
+      assert.equal(
+        (
+          await repo.findByAdAccountAndMetaCampaignId(ids.adAccountId, META_ID)
+        )?.id,
+        withMetaId.id,
+        "a rename resolves to the same campaign row"
+      );
+      assert.equal(
+        await repo.findByAdAccountAndMetaCampaignId(ids.adAccountId, "9999999999999999"),
+        null
+      );
+      // A blank id must never match a row whose id is NULL — that would merge
+      // every id-less campaign into one.
+      for (const blank of ["", "   "]) {
+        assert.equal(
+          await repo.findByAdAccountAndMetaCampaignId(ids.adAccountId, blank),
+          null
+        );
+      }
 
       // findByIds preserves the requested set; an empty list short-circuits
       const byIds = await repo.findByIds([ids.campaignAId, created.id]);

@@ -1,7 +1,10 @@
 import { PackageEnforcement } from "@repo/database";
 import { openCollectorStorage } from "./database.js";
 import { BrowserSessionManager } from "./browser-session-manager.js";
-import { PlaywrightCollector } from "./playwright-collector.js";
+import {
+  PlaywrightCollector,
+  resolveCollectorBrowserSource,
+} from "./playwright-collector.js";
 import { MetricsParser } from "./metrics-parser.js";
 import { CollectorOrchestrator } from "./collector-orchestrator.js";
 import { CollectionScheduler } from "./collection-scheduler.js";
@@ -15,7 +18,27 @@ async function main() {
   // PlaywrightCollector for a future MetaApiCollector means changing
   // exactly these few lines, nothing else in the codebase.
   const sessionManager = new BrowserSessionManager();
-  const collectorProvider = new PlaywrightCollector(sessionManager);
+
+  // THE PRODUCTION BROWSER PATH.
+  //
+  // Resolved in one place (resolveCollectorBrowserSource) rather than here, so the
+  // policy is unit-tested and cannot drift. In production Browser Control is
+  // REQUIRED: missing or invalid configuration throws at start-up rather than
+  // falling back to a Collector-owned browser, because that fallback is a
+  // different browser with a different Meta login — it would either fail deep
+  // inside Meta with a misleading error, or collect from a browser no operator
+  // verified. Off-production the legacy profile stays available for development
+  // and for the tests that cover it.
+  const { browserSource, allowLegacyBrowser } = resolveCollectorBrowserSource({
+    metaConnectionRepository: repos.metaConnectionRepository,
+    fetch: (input, init) => fetch(input, init),
+  });
+
+  const collectorProvider = new PlaywrightCollector({
+    sessionManager,
+    ...(browserSource ? { browserSource } : {}),
+    allowLegacyBrowser,
+  });
   const metricsParser = new MetricsParser();
 
   const packageEnforcement = new PackageEnforcement(

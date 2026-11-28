@@ -75,6 +75,10 @@ function connection(
     status: "unverified",
     provisioningState: "connected",
     campaignReportingEnabled: false,
+    // Spelled out explicitly, matching create() in SQL, so this fixture cannot
+    // silently drift from the fail-closed browser-intent default.
+    browserIntent: "never_opened",
+    browserGeneration: 0,
     createdByUserId: null,
     profileId: "profile-1",
     lastVerifiedAt: now,

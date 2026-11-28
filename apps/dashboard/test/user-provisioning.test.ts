@@ -196,6 +196,41 @@ test("provisioning: application persistence failure compensates only the created
   db.close();
 });
 
+test("provisioning: absent Admin API configuration fails closed and writes nothing", async () => {
+  // No `auth` dep is injected, so provisioning must build the real
+  // server-side admin client from the environment. With the privileged key
+  // absent it must fail closed BEFORE any Supabase call and BEFORE the
+  // application User row is written.
+  const db = createDb();
+  const client = await createClient(db);
+  const audit = auditFake();
+  const originalEnv = { ...process.env };
+
+  try {
+    delete process.env.SUPABASE_URL;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+    await assert.rejects(
+      () => provisionApplicationUser(actor("super_admin"), {
+        email: "unconfigured@example.com", fullName: "Unconfigured User",
+        role: "client", clientId: client.id, password: "not-used",
+      }, { db, deps: { audit: audit.audit, accessibleClientIds: async () => [client.id] } }),
+      (error: unknown) => error instanceof ProvisioningError && error.code === "configuration_error"
+    );
+
+    assert.equal(
+      await new SqliteUserRepository(db).findByNormalizedEmail("unconfigured@example.com"),
+      null,
+      "no application user may be persisted when Admin API configuration is missing"
+    );
+    assert.deepEqual(audit.events, [], "no audit event may be recorded when provisioning aborts");
+  } finally {
+    Object.assign(process.env, originalEnv);
+  }
+
+  db.close();
+});
+
 test("provisioning: Supabase Auth user is created with email already confirmed", async () => {
   const db = createDb();
   const client = await createClient(db);

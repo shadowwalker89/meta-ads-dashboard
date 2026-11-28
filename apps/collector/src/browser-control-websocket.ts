@@ -63,6 +63,18 @@ export interface BrowserControlWebSocketDeps {
    * is configured with a trailing-slash proxy_pass, which strips the prefix.
    */
   readonly pathPrefix?: string;
+  /**
+   * Records viewer use of a connection so the idle reaper does not close a
+   * browser somebody is looking at or driving.
+   *
+   * Called on upgrade and on every relayed message in either direction, so it
+   * reflects interaction rather than mere presence: an operator who left the
+   * noVNC tab open and stopped touching it stops refreshing the idle clock.
+   *
+   * Optional, and it changes nothing else about this module. The reaper is not a
+   * dependency here — this file still cannot close a session, by design.
+   */
+  readonly onActivity?: (connectionId: string) => void;
 }
 
 const CONNECTION_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
@@ -90,6 +102,7 @@ export function attachBrowserControlWebSocket(
   deps: BrowserControlWebSocketDeps
 ): BrowserControlWebSocketHandle {
   const logger = deps.logger ?? silentBrowserControlLogger();
+  const onActivity = deps.onActivity;
   const prefix = deps.pathPrefix ?? "";
   const wss = new WebSocketServer({ noServer: true });
 
@@ -144,7 +157,11 @@ export function attachBrowserControlWebSocket(
     }
 
     wss.handleUpgrade(request, socket, head, (viewer) => {
-      relay(viewer, upstream, connectionId, logger);
+      // The viewer is connected and authorized: that is itself activity, so a
+      // session cannot be reaped out from under an operator who just opened it,
+      // even before they have moved the mouse.
+      onActivity?.(connectionId);
+      relay(viewer, upstream, connectionId, logger, deps.onActivity);
     });
   }
 
@@ -272,7 +289,8 @@ function relay(
   viewer: WebSocket,
   upstream: WebSocket,
   connectionId: string,
-  logger: NonNullable<BrowserControlWebSocketDeps["logger"]>
+  logger: NonNullable<BrowserControlWebSocketDeps["logger"]>,
+  onActivity: ((connectionId: string) => void) | undefined
 ): void {
   const teardownUpstream = (): void => {
     if (upstream.readyState === WebSocket.OPEN || upstream.readyState === WebSocket.CONNECTING) {
@@ -285,10 +303,16 @@ function relay(
     }
   };
 
+  // Interaction, not presence. Both directions count: a mouse move produces a
+  // viewer→upstream frame, and a page that repaints on its own produces
+  // upstream→viewer traffic. Together they approximate "somebody is using this
+  // browser" far better than the socket being open does.
   viewer.on("message", (data: RawData, isBinary: boolean) => {
+    onActivity?.(connectionId);
     if (upstream.readyState === WebSocket.OPEN) upstream.send(data as Buffer, { binary: isBinary });
   });
   upstream.on("message", (data: RawData, isBinary: boolean) => {
+    onActivity?.(connectionId);
     if (viewer.readyState === WebSocket.OPEN) viewer.send(data as Buffer, { binary: isBinary });
   });
 

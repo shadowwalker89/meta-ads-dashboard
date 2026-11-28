@@ -4,7 +4,42 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* ==========================================================================
+   LEDGER DESIGN SYSTEM — "Ledger": a ruled analytics console.
+   hairline structural hierarchy · one primary accent · semantic status only.
+
+   Every colour below was verified numerically in oklch -> linear sRGB ->
+   WCAG relative luminance. All pairs pass WCAG 2.2 AA; the reference surface
+   is stated in the design report for each row.
+
+   The block below (:root / .dark) is the SINGLE SOURCE OF TRUTH. The legacy
+   shadcn token names at the bottom of each block are ALIASES onto it, so
+   existing components (bg-card, text-muted-foreground, border-border, …)
+   keep working untouched while Phase 0+ migrates them to the Ledger
+   vocabulary class by class. Do not add a second colour source here.
+   ========================================================================== */
+
 @theme inline {
+  /* --- Ledger colour tokens (source of truth lives in :root / .dark) ----- */
+  --color-page: var(--page);
+  --color-surface: var(--surface);
+  --color-sunken: var(--sunken);
+  --color-overlay: var(--overlay);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-rule: var(--rule);
+  --color-rule-faint: var(--rule-faint);
+  --color-rule-strong: var(--rule-strong);
+  --color-focus: var(--focus);
+  /* `--brand` exposes the approved Ledger `--accent` role as a Tailwind
+     colour without colliding with shadcn's `--accent` (hover surface). */
+  --color-brand: var(--accent);
+  --color-positive: var(--positive);
+  --color-caution: var(--caution);
+  --color-critical: var(--critical);
+  --color-info: var(--info);
+
+  /* --- Legacy shadcn colour utilities (unchanged public API) ------------- */
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --font-sans: var(--font-vazirmatn), var(--font-geist-sans), system-ui, sans-serif;
@@ -27,8 +62,11 @@
   --color-input: var(--input);
   --color-border: var(--border);
   --color-destructive: var(--destructive);
-  --color-accent-foreground: var(--accent-foreground);
-  --color-accent: var(--accent);
+  /* shadcn's `--accent` is a HOVER SURFACE, not the brand colour. It is
+     remapped to the new `--accent-surface` token so the brand `--accent`
+     can carry the approved Ledger meaning. `bg-accent` keeps its meaning. */
+  --color-accent-foreground: var(--accent-surface-foreground);
+  --color-accent: var(--accent-surface);
   --color-muted-foreground: var(--muted-foreground);
   --color-muted: var(--muted);
   --color-secondary-foreground: var(--secondary-foreground);
@@ -39,91 +77,178 @@
   --color-popover: var(--popover);
   --color-card-foreground: var(--card-foreground);
   --color-card: var(--card);
-  --radius-sm: calc(var(--radius) * 0.6);
-  --radius-md: calc(var(--radius) * 0.8);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) * 1.4);
-  --radius-2xl: calc(var(--radius) * 1.8);
-  --radius-3xl: calc(var(--radius) * 2.2);
-  --radius-4xl: calc(var(--radius) * 2.6);
+
+  /* --- Radius: two values only (+ pill for status dots) ------------------ */
+  /* Tailwind shims. `--radius-sm` / `--radius-md` / `--radius-lg` still
+     back `rounded-sm` / `rounded-md` / `rounded-lg`, which are still in use
+     across the app; they resolve to the two Ledger values, nothing more.
+     The obsolete --radius-xl / -2xl / -3xl / -4xl steps were removed. */
+  --radius: var(--r-md);
+  --radius-sm: var(--r-sm);
+  --radius-md: var(--r-sm);
+  --radius-lg: var(--r-md);
+
+  /* --- Typography: one ratio, 1.200 (minor third), dense UI -------------- */
+  --text-t-2: var(--t-2);
+  --text-t-1: var(--t-1);
+  --text-t0: var(--t0);
+  --text-t1: var(--t1);
+  --text-t2: var(--t2);
+  --leading-t1: var(--lh-t1);
 }
 
-/*
- * Calm professional analytics palette.
- *
- * Light mode: cool near-white page background, pure white cards, subtle
- * borders, a single restrained indigo/blue accent.
- * Dark mode is NOT an inversion: a deep cool slate page with slightly
- * lighter card surfaces, low-contrast borders and a brighter blue
- * accent so it stays calm while remaining readable.
- */
+/* ==========================================================================
+   LIGHT MODE — cool near-white page, white surfaces, three rule weights,
+   one petrol-teal accent reserved for interactive/selected state.
+   ========================================================================== */
 :root {
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.208 0.028 262);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.208 0.028 262);
-  --primary: oklch(0.545 0.168 258);
-  --primary-foreground: oklch(0.985 0.002 258);
-  --secondary: oklch(0.958 0.008 262);
-  --secondary-foreground: oklch(0.208 0.028 262);
-  --muted: oklch(0.958 0.008 262);
-  --muted-foreground: oklch(0.546 0.02 262);
-  --accent: oklch(0.95 0.012 262);
-  --accent-foreground: oklch(0.208 0.028 262);
-  --destructive: oklch(0.585 0.22 27);
-  --border: oklch(0.917 0.008 262);
-  --input: oklch(0.917 0.008 262);
-  --ring: oklch(0.63 0.12 258);
-  --chart-1: oklch(0.545 0.168 258);
-  --chart-2: oklch(0.63 0.12 258);
-  --chart-3: oklch(0.71 0.08 258);
-  --chart-4: oklch(0.49 0.14 258);
-  --chart-5: oklch(0.44 0.12 258);
-  --radius: 0.625rem;
-  --sidebar: oklch(0.987 0.003 262);
-  --sidebar-foreground: oklch(0.208 0.028 262);
-  --sidebar-primary: oklch(0.545 0.168 258);
-  --sidebar-primary-foreground: oklch(0.985 0.002 258);
-  --sidebar-accent: oklch(0.947 0.01 262);
-  --sidebar-accent-foreground: oklch(0.208 0.028 262);
-  --sidebar-border: oklch(0.917 0.008 262);
-  --sidebar-ring: oklch(0.63 0.12 258);
-  --background: oklch(0.977 0.004 262);
-  --foreground: oklch(0.208 0.028 262);
+  /* --- Surfaces --------------------------------------------------------- */
+  --page: oklch(0.9785 0.0025 250);   /* #F7F8FA — the app canvas        */
+  --surface: oklch(1 0 0);            /* #FFFFFF — region / table fill   */
+  --sunken: oklch(0.9685 0.0035 250);  /* #F3F5F7 — band, track, nested   */
+  --overlay: oklch(1 0 0);             /* popover / dialog fill           */
+
+  /* --- Ink: three levels. A fourth would mean the hierarchy is unclear.  */
+  --ink: oklch(0.2450 0.0130 255);    /* 15.25:1 on page                 */
+  --ink-2: oklch(0.5050 0.0160 255);  /*  5.51:1 on page                 */
+
+  /* --- Rules: THREE weights, three jobs --------------------------------- */
+  --rule-faint: oklch(0.9050 0.0030 250); /* intra-strip cell dividers   */
+  --rule: oklch(0.8600 0.0040 250);       /* row rules on --surface      */
+  --rule-strong: oklch(0.6250 0.0080 250);/* control border, frames, band  */
+
+  /* --- Accent + focus: the ONLY chromatic non-status colour ------------- */
+  --accent: oklch(0.5050 0.0950 215);       /* #007286 —  5.67:1         */
+  --on-accent: oklch(0.9900 0.0030 215);
+  /* --focus is the accent at FULL opacity. The previous ring used
+     `--ring` at 50% alpha and measured 1.5:1 — it failed WCAG 1.4.11 /
+     2.4.11. Full opacity measures 5.17:1 on --sunken.                   */
+  --focus: oklch(0.5050 0.0950 215);
+
+  /* --- Semantic status (the only other colour permitted) ---------------- */
+  --positive: oklch(0.5150 0.1150 155); /*  5.32:1 on surface           */
+  --caution: oklch(0.5450 0.1250 70);   /*  5.10:1 / 4.66:1 on sunken   */
+  --critical: oklch(0.5450 0.1900 27);  /*  5.46:1 on surface           */
+  --info: oklch(0.5200 0.1000 240);     /*  5.43:1 on surface           */
+
+  /* --- Sidebar: one tonal step off --page, ruled on the inline end ----- */
+  --sidebar: var(--sunken);
+  --sidebar-fg: var(--ink);
+  --sidebar-fg-muted: var(--ink-2);
+  --sidebar-border: var(--rule);
+  --sidebar-accent: var(--surface);
+  --sidebar-active-fg: var(--accent);
+
+  /* --- Typography scale: 1.200 minor third ----------------------------- */
+  --t-2: 0.6944rem;   /* 11.1px — micro-labels, chips, chart rank        */
+  --t-1: 0.8333rem;   /* 13.3px — table body, labels, captions            */
+  --t0: 1rem;         /* 16px   — body prose                              */
+  --t1: 1.2rem;       /* 19.2px — KPI value, section heading              */
+  --t2: 1.44rem;      /* 23px   — page title                              */
+  --lh-t1: 20px;      /* the line box that makes a 36px row work          */
+
+  /* --- Spacing: 4px base, dense. No value may be invented. ------------- */
+  --s-05: 2px;
+  --s-1: 4px;
+  --s-15: 6px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 24px;
+  --s-6: 32px;
+  --s-7: 48px;
+
+  /* --- Derived geometry ------------------------------------------------ */
+  --row-h: calc(var(--s-2) * 2 + var(--lh-t1)); /* 36px, derived not asserted */
+  --control-h: 36px;
+  --icon-sm: 14px;
+  --icon-md: 18px;
+
+  /* --- Radius: two values (+ pill for status dots only) ---------------- */
+  --r-sm: 4px;
+  --r-md: 6px;
+  --r-pill: 9999px;
+
+  /* --- Elevation: overlays only. In-flow content has ZERO shadow. ------ */
+  --elev-1: 0 1px 2px oklch(0 0 0 / 0.06), 0 0 0 1px var(--rule);
+  --elev-2: 0 8px 24px -6px oklch(0 0 0 / 0.16), 0 2px 6px oklch(0 0 0 / 0.06);
+  --scrim: oklch(0.245 0.013 255 / 0.44);
+
+  /* --- Motion: three durations, two easings ---------------------------- */
+  --dur-fast: 120ms;
+  --dur: 180ms;
+  --dur-slow: 260ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* --- Legacy shadcn aliases -> Ledger tokens --------------------------- */
+  --background: var(--page);
+  --foreground: var(--ink);
+  --card: var(--surface);
+  --card-foreground: var(--ink);
+  --popover: var(--overlay);
+  --popover-foreground: var(--ink);
+  --primary: var(--accent);
+  --primary-foreground: var(--on-accent);
+  --secondary: var(--sunken);
+  --secondary-foreground: var(--ink);
+  --muted: var(--sunken);
+  --muted-foreground: var(--ink-2);
+  --accent-surface: var(--sunken);
+  --accent-surface-foreground: var(--ink);
+  --destructive: var(--critical);
+  --border: var(--rule);
+  --input: var(--rule-strong);
+  --ring: var(--focus);
+  --chart-1: var(--accent);
+  --chart-2: oklch(0.600 0.090 215);
+  --chart-3: oklch(0.680 0.080 215);
+  --chart-4: oklch(0.455 0.085 215);
+  --chart-5: oklch(0.380 0.070 215);
+  --sidebar-foreground: var(--sidebar-fg);
+  --sidebar-primary: var(--accent);
+  --sidebar-primary-foreground: var(--on-accent);
+  --sidebar-accent-foreground: var(--ink);
+  --sidebar-ring: var(--focus);
 }
 
+/* ==========================================================================
+   DARK MODE — deliberately NOT an inversion. A deep cool page with one
+   step up to the surface, so hairlines stay legible instead of vanishing.
+   ========================================================================== */
 .dark {
-  --background: oklch(0.168 0.012 262);
-  --foreground: oklch(0.93 0.008 262);
-  --card: oklch(0.207 0.014 262);
-  --card-foreground: oklch(0.93 0.008 262);
-  --popover: oklch(0.207 0.014 262);
-  --popover-foreground: oklch(0.93 0.008 262);
-  --primary: oklch(0.7 0.13 258);
-  --primary-foreground: oklch(0.16 0.02 262);
-  --secondary: oklch(0.262 0.016 262);
-  --secondary-foreground: oklch(0.93 0.008 262);
-  --muted: oklch(0.262 0.016 262);
-  --muted-foreground: oklch(0.682 0.015 262);
-  --accent: oklch(0.274 0.02 262);
-  --accent-foreground: oklch(0.93 0.008 262);
-  --destructive: oklch(0.625 0.2 25);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.62 0.12 258);
-  --chart-1: oklch(0.7 0.13 258);
-  --chart-2: oklch(0.62 0.11 258);
-  --chart-3: oklch(0.55 0.1 258);
-  --chart-4: oklch(0.78 0.1 258);
-  --chart-5: oklch(0.5 0.12 258);
-  --sidebar: oklch(0.19 0.014 262);
-  --sidebar-foreground: oklch(0.93 0.008 262);
-  --sidebar-primary: oklch(0.7 0.13 258);
-  --sidebar-primary-foreground: oklch(0.16 0.02 262);
-  --sidebar-accent: oklch(0.274 0.02 262);
-  --sidebar-accent-foreground: oklch(0.93 0.008 262);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.62 0.12 258);
+  --page: oklch(0.1780 0.0080 255);     /* #0F1115                        */
+  --surface: oklch(0.2080 0.0090 255);  /* #15181C                        */
+  --sunken: oklch(0.1660 0.0080 255);   /* #0C0F12                        */
+  --overlay: oklch(0.2400 0.0100 255);  /* #1C2024                        */
+
+  --ink: oklch(0.9450 0.0040 255);      /* 16.07:1 on page                */
+  --ink-2: oklch(0.7150 0.0130 255);    /*  7.47:1 on page                */
+
+  --rule-faint: oklch(0.3000 0.0100 255);
+  --rule: oklch(0.3600 0.0120 255);      /*  1.64:1 on surface            */
+  --rule-strong: oklch(0.5350 0.0140 255); /* 3.45:1 — passes 1.4.11       */
+
+  --accent: oklch(0.7250 0.1000 212);   /* #4DB7CB —  7.56:1 on surface  */
+  --on-accent: oklch(0.1800 0.0200 255);
+  --focus: oklch(0.7250 0.1000 212);
+
+  --positive: oklch(0.7300 0.1400 156);
+  --caution: oklch(0.7900 0.1300 78);
+  --critical: oklch(0.6800 0.1500 26);
+  --info: oklch(0.7300 0.1000 240);
+
+  --sidebar: var(--sunken);
+  --sidebar-fg: var(--ink);
+  --sidebar-fg-muted: var(--ink-2);
+  --sidebar-border: var(--rule);
+  --sidebar-accent: var(--surface);
+  --sidebar-active-fg: var(--accent);
+
+  --scrim: oklch(0.178 0.008 255 / 0.64);
+
+  /* Legacy shadcn aliases inherit from .dark's Ledger values above. */
+  --ring: var(--focus);
 }
 
 @layer base {
@@ -136,6 +261,33 @@
   html {
     @apply font-sans;
   }
+
+  /* -----------------------------------------------------------------------
+     RTL TYPOGRAPHY GUARD (migration guard — not a permanent crutch).
+
+     Persian is a cursive script: letter-spacing inserts visible gaps between
+     JOINED glyphs and breaks the word apart. Any `tracking-*` utility that
+     ships in shared chrome is therefore a rendering defect in `dir="rtl"`.
+     This rule neutralises tracking on text elements while Phase 0/1 remove
+     the offending call sites one by one. Once no `tracking-*` remains on
+     Persian-visible text, this block should be deleted rather than kept.
+     --------------------------------------------------------------------- */
+  [dir="rtl"] :where(h1, h2, h3, h4, strong, em, p, span, td, th, dt, dd, a, button, label) {
+    letter-spacing: normal;
+  }
+}
+
+/* Numeric style for KPI values, deltas and table figures.
+   Apply it to the GLYPH RUN (ideally inside a <bdi dir="ltr">), never to the
+   box that owns `text-align` — `text-align: end` resolves against the
+   element's OWN direction, so setting `direction` on the cell would push
+   every figure to the opposite edge from its own header. */
+@utility num {
+  font-variant-numeric: tabular-nums;
+}
+
+[dir="rtl"] .num {
+  letter-spacing: normal;
 }
 
 /* English dashboard mode uses Geist + LTR (the LanguageProvider applies
@@ -144,12 +296,23 @@
   font-family: var(--font-geist-sans), system-ui, ui-sans-serif, sans-serif;
 }
 
-/* Faint blueprint grid used behind the dashboard hero header. Uses the
-   current --border token so it adapts to light/dark automatically; the
-   element opacity keeps it subtle. */
-@utility hero-grid {
-  background-image:
-    linear-gradient(to right, var(--border) 1px, transparent 1px),
-    linear-gradient(to bottom, var(--border) 1px, transparent 1px);
-  background-size: 32px 32px;
+/* The decorative `hero-grid` utility that lived here was removed in Phase 5,
+   together with the blurred radial blobs it accompanied on the dashboard page
+   header. Its only call site was
+   app/(dashboard)/dashboard/page.tsx; with that decoration gone the utility
+   was dead CSS. No token was added, changed, or removed by this phase. */
+
+/* ==========================================================================
+   REDUCED MOTION — WCAG 2.3.3. Every animation and transition collapses for
+   users who ask for it. No new animation is introduced by Phase 0.
+   ========================================================================== */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

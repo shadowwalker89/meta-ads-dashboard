@@ -111,6 +111,41 @@ export type MetaConnectionProvisioningState =
   | "connected"
   | "failed";
 
+/**
+ * Browser Intent — what a human operator has asked of the real browser attached
+ * to this connection.
+ *
+ * This is INTENT, not state. `operator_opened` does NOT assert that a browser
+ * process is running, that a window exists, or that anyone completed a login. It
+ * records that the operator asked, which is the only thing this column can know.
+ * Whether anything is actually running is a separate question answered from the
+ * process, never from this field.
+ *
+ * The three values are deliberately distinct rather than a boolean:
+ *
+ *   never_opened     nobody has ever recorded a browser action. Asserts nothing
+ *                    about a real browser, so a connection that genuinely has one
+ *                    running still reads conservatively.
+ *   operator_opened  the operator last asked for the browser to be open.
+ *   operator_stopped the operator last asked for the browser to be stopped —
+ *                    an explicit negative instruction.
+ *
+ * `never_opened` and `operator_stopped` must not be collapsed: "never asked" is
+ * not the same claim as "explicitly told to stop", and merging them would erase
+ * the fact that an operator once intervened. It is also what lets a failed
+ * Open attempt restore a pre-existing `operator_stopped` honestly instead of
+ * degrading it to "never asked".
+ *
+ * Independent of `status`, `provisioningState` and `campaignReportingEnabled`.
+ * It answers a third question entirely: not "is this connected", not "is this
+ * verified", not "should this collect" — but "what did a human want of the
+ * browser".
+ */
+export type MetaConnectionBrowserIntent =
+  | "never_opened"
+  | "operator_opened"
+  | "operator_stopped";
+
 export interface MetaConnection {
   id: string;
   name: string;
@@ -142,6 +177,28 @@ export interface MetaConnection {
    * write it — verification and (dis)connection must never change it.
    */
   campaignReportingEnabled: boolean;
+  /**
+   * Browser Intent: what the operator asked of this connection's real browser.
+   *
+   * Unwired at this gate — stored, mapped and tested, but read by nothing. See
+   * `MetaConnectionBrowserIntent` for why it is three values and why it records
+   * intent rather than observed state.
+   *
+   * Fail-closed: a row that has never been touched reads `never_opened`, which
+   * asserts nothing about a real browser. Only the browser-intent repository
+   * methods may write it.
+   */
+  browserIntent: MetaConnectionBrowserIntent;
+  /**
+   * Monotonic counter incremented in the SAME statement as every browser-intent
+   * transition, so intent and generation can never be observed disagreeing.
+   *
+   * Its purpose is ABA fencing: a writer that observed generation N must not be
+   * able to apply after the row has moved to N+1, so a slow, late-arriving result
+   * from an Open attempt cannot overwrite a newer Stop or Open. Always a
+   * nonnegative safe integer.
+   */
+  browserGeneration: number;
   createdByUserId: string | null;
   profileId: string;
   lastVerifiedAt: Date | null;

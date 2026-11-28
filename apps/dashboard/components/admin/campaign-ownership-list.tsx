@@ -35,7 +35,7 @@ export function CampaignOwnershipList({
 
   if (campaigns.length === 0) {
     return (
-      <div className="flex h-40 items-center justify-center rounded-lg border border-dashed bg-muted/40 text-sm text-muted-foreground">
+      <div className="flex h-40 items-center justify-center rounded-lg border border-dashed bg-muted/40 text-t-1 text-muted-foreground">
         {t.campaignOwnershipEmpty}
       </div>
     );
@@ -43,22 +43,22 @@ export function CampaignOwnershipList({
 
   return (
     <div className="overflow-x-auto rounded-lg border border-border">
-      <table className="w-full min-w-[52rem] text-sm">
-        <thead className="bg-muted/40 text-xs text-muted-foreground">
+      <table className="w-full min-w-[52rem] text-t-1">
+        <thead className="bg-muted/40 text-t-2 text-muted-foreground">
           <tr>
-            <th className="px-3 py-2 text-start font-medium">
+            <th className="px-(--s-3) py-(--s-2) text-start font-medium">
               {t.campaignTableCampaign}
             </th>
-            <th className="px-3 py-2 text-start font-medium">
+            <th className="px-(--s-3) py-(--s-2) text-start font-medium">
               {t.campaignTableSource}
             </th>
-            <th className="px-3 py-2 text-start font-medium">
+            <th className="px-(--s-3) py-(--s-2) text-start font-medium">
               {t.campaignTableEffectiveOwner}
             </th>
-            <th className="px-3 py-2 text-start font-medium">
+            <th className="px-(--s-3) py-(--s-2) text-start font-medium">
               {t.campaignTableTarget}
             </th>
-            <th className="px-3 py-2 text-start font-medium" />
+            <th className="px-(--s-3) py-(--s-2) text-start font-medium" />
           </tr>
         </thead>
         <tbody>
@@ -123,31 +123,31 @@ function CampaignOwnershipRow({
 
   return (
     <tr className="border-t border-border align-top">
-      <td className="px-3 py-3">
-        <div className="flex flex-col gap-0.5">
+      <td className="px-(--s-3) py-(--s-3)">
+        <div className="flex flex-col gap-(--s-05)">
           <span className="font-medium">{campaign.name}</span>
-          <span className="text-xs text-muted-foreground">
+          <span className="text-t-2 text-muted-foreground">
             {campaign.adAccountName}
           </span>
         </div>
       </td>
-      <td className="px-3 py-3">
+      <td className="px-(--s-3) py-(--s-3)">
         <span
-          className={`rounded-full px-2 py-0.5 text-xs font-medium ${OWNERSHIP_STYLES[campaign.ownership]}`}
+          className={`rounded-full px-(--s-2) py-(--s-05) text-t-2 font-medium ${OWNERSHIP_STYLES[campaign.ownership]}`}
         >
           {ownershipLabel}
         </span>
       </td>
-      <td className="px-3 py-3">
+      <td className="px-(--s-3) py-(--s-3)">
         {campaign.effectiveClientName ?? t.campaignOwnershipNone}
       </td>
-      <td className="px-3 py-3">
+      <td className="px-(--s-3) py-(--s-3)">
         <select
           aria-label={t.campaignTableTarget}
           value={targetClientId}
           onChange={(event) => setTargetClientId(event.target.value)}
           disabled={busy !== null}
-          className="h-8 w-full max-w-xs rounded-md border border-border bg-background px-2.5 text-sm focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 outline-none"
+          className="h-8 w-full max-w-xs rounded-md border border-border bg-background px-2.5 text-t-1 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 outline-none"
         >
           <option value="">{t.campaignTargetSelectPlaceholder}</option>
           {clients.map((client) => (
@@ -157,9 +157,9 @@ function CampaignOwnershipRow({
           ))}
         </select>
       </td>
-      <td className="px-3 py-3">
-        <div className="flex flex-col items-start gap-2">
-          <div className="flex items-center gap-2">
+      <td className="px-(--s-3) py-(--s-3)">
+        <div className="flex flex-col items-start gap-(--s-2)">
+          <div className="flex items-center gap-(--s-2)">
             <Button
               size="sm"
               onClick={handleAssign}
@@ -187,7 +187,7 @@ function CampaignOwnershipRow({
             )}
           </div>
           {feedback && (
-            <p className="text-xs text-muted-foreground">{feedback}</p>
+            <p className="text-t-2 text-muted-foreground">{feedback}</p>
           )}
         </div>
       </td>

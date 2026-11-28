@@ -41,7 +41,7 @@ export function KpiConfigurator({ clients, configs }: KpiConfiguratorProps) {
 
   if (clients.length === 0) {
     return (
-      <div className="flex h-40 items-center justify-center rounded-lg border border-dashed bg-muted/40 text-sm text-muted-foreground">
+      <div className="flex h-40 items-center justify-center rounded-lg border border-dashed bg-muted/40 text-t-1 text-muted-foreground">
         {t.kpiConfigNoAssigned}
       </div>
     );
@@ -79,11 +79,11 @@ export function KpiConfigurator({ clients, configs }: KpiConfiguratorProps) {
   const dirty = !arraysEqual(savedKeys, selectedKeys);
 
   return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-col gap-2 rounded-lg border border-border bg-card p-4">
+    <div className="flex flex-col gap-(--s-5)">
+      <div className="flex flex-col gap-(--s-2) rounded-lg border border-border bg-card p-(--s-4)">
         <label
           htmlFor="client-select"
-          className="text-sm font-medium text-muted-foreground"
+          className="text-t-1 font-medium text-muted-foreground"
         >
           {t.kpiConfigClient}
         </label>
@@ -91,7 +91,7 @@ export function KpiConfigurator({ clients, configs }: KpiConfiguratorProps) {
           id="client-select"
           value={selectedClientId}
           onChange={(e) => handleClientChange(e.target.value)}
-          className="h-9 w-full max-w-sm rounded-md border border-border bg-background px-3 text-sm focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 outline-none"
+          className="h-9 w-full max-w-sm rounded-md border border-border bg-background px-(--s-3) text-t-1 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 outline-none"
         >
           {clients.map((client) => (
             <option key={client.id} value={client.id}>
@@ -101,9 +101,9 @@ export function KpiConfigurator({ clients, configs }: KpiConfiguratorProps) {
         </select>
       </div>
 
-      <p className="text-sm text-muted-foreground">{t.kpiOverrideHint}</p>
+      <p className="text-t-1 text-muted-foreground">{t.kpiOverrideHint}</p>
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+      <div className="grid gap-(--s-4) sm:grid-cols-2 xl:grid-cols-3">
         {KPI_GROUPS.map((group) => {
           const groupKpis = KPI_CATALOG.filter(
             (def) => def.group === group.key
@@ -111,27 +111,27 @@ export function KpiConfigurator({ clients, configs }: KpiConfiguratorProps) {
           return (
             <fieldset
               key={group.key}
-              className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4"
+              className="flex flex-col gap-(--s-3) rounded-lg border border-border bg-card p-(--s-4)"
             >
-              <legend className="px-2 text-sm font-semibold">
+              <legend className="px-(--s-2) text-t-1 font-semibold">
                 {KPI_GROUP_LABELS_EN[group.key]}
               </legend>
               {groupKpis.map((definition) => (
                 <label
                   key={definition.key}
-                  className="flex cursor-pointer items-start gap-2 text-sm"
+                  className="flex cursor-pointer items-start gap-(--s-2) text-t-1"
                 >
                   <input
                     type="checkbox"
                     checked={selectedKeys.includes(definition.key)}
                     onChange={() => toggleKpi(definition.key)}
-                    className="mt-0.5 size-4 rounded border-border accent-primary"
+                    className="mt-(--s-05) size-4 rounded border-border accent-primary"
                   />
-                  <span className="flex flex-col gap-0.5">
+                  <span className="flex flex-col gap-(--s-05)">
                     <span className="font-medium">
                       {getAdminKpiTitle(definition.key)}
                     </span>
-                    <span className="text-xs text-muted-foreground">
+                    <span className="text-t-2 text-muted-foreground">
                       {definition.description}
                     </span>
                   </span>
@@ -142,15 +142,15 @@ export function KpiConfigurator({ clients, configs }: KpiConfiguratorProps) {
         })}
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-(--s-3)">
         <Button onClick={handleSave} disabled={saveState.status === "saving" || !dirty}>
           {saveState.status === "saving" ? t.kpiConfigSaving : t.kpiConfigSave}
         </Button>
         {saveState.status === "success" && (
-          <p className="text-sm text-emerald-600">{t.kpiConfigSaved}</p>
+          <p className="text-t-1 text-emerald-600">{t.kpiConfigSaved}</p>
         )}
         {saveState.status === "error" && (
-          <p className="text-sm text-destructive">{saveState.message}</p>
+          <p className="text-t-1 text-destructive">{saveState.message}</p>
         )}
       </div>
     </div>

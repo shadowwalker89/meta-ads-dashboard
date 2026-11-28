@@ -15,6 +15,28 @@ export interface CampaignRepository {
     scrapedLabel: string
   ): Promise<Campaign | null>;
   /**
+   * The STABLE lookup: find a campaign by the Meta id its export carried, within
+   * one ad account.
+   *
+   * This is the identity that survives a rename. A campaign's name is a display
+   * value an operator edits in Ads Manager; the Meta campaign id is not. Matching
+   * on the name therefore forks a campaign into a second `Campaign` row on every
+   * rename, leaving the original's history stranded and double-counting the
+   * campaign against `Package.maxCampaigns`.
+   *
+   * Scoped to `adAccountId` deliberately: the same Meta campaign can appear in
+   * more than one ad account row we track, and each must stay independent.
+   *
+   * Returns null when there is no match, when the id is null/empty, or when no
+   * column value is supplied. Callers are expected to fall back to
+   * `findByAdAccountAndLabel` for campaigns discovered before this id was
+   * recorded, rather than backfilling silently.
+   */
+  findByAdAccountAndMetaCampaignId(
+    adAccountId: string,
+    metaCampaignId: string
+  ): Promise<Campaign | null>;
+  /**
    * Find multiple campaigns by their IDs.
    */
   findByIds(ids: string[]): Promise<Campaign[]>;

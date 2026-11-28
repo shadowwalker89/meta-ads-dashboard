@@ -11,17 +11,17 @@ export function AdminSummaryStrip({
   items: { label: string; value: string; icon?: LucideIcon }[];
 }) {
   return (
-    <div className="grid min-w-0 grid-cols-2 gap-3 sm:grid-cols-4">
+    <div className="grid min-w-0 grid-cols-2 gap-(--s-3) sm:grid-cols-4">
       {items.map(({ label, value, icon: Icon }) => (
         <div
           key={label}
-          className="flex min-w-0 flex-col gap-1 rounded-lg border border-border bg-card p-3 shadow-sm"
+          className="flex min-w-0 flex-col gap-(--s-1) rounded-lg border border-border bg-card p-(--s-3) shadow-sm"
         >
-          <span className="flex items-center gap-1.5 text-[0.72rem] font-medium text-muted-foreground">
+          <span className="flex items-center gap-(--s-15) text-t-2 font-medium text-muted-foreground">
             {Icon ? <Icon className="size-3.5 shrink-0" aria-hidden="true" /> : null}
             <span className="truncate">{label}</span>
           </span>
-          <span className="truncate text-lg font-semibold tabular-nums">
+          <span className="truncate text-t1 font-semibold tabular-nums">
             {value}
           </span>
         </div>

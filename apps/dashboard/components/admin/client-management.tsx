@@ -34,7 +34,7 @@ export function ClientManagement({
   }, [formVisible]);
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-(--s-5)">
       <ClientList
         clients={clients}
         canCreate={canCreate}

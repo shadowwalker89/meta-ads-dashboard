@@ -35,6 +35,7 @@ const ALL_FILES = [
   "012_add_meta_connections.sql",
   "013_meta_connection_provisioning.sql",
   "014_add_meta_connection_reporting.sql",
+  "015_add_meta_connection_browser_intent.sql",
 ];
 
 function createTestDb() {
@@ -115,6 +116,22 @@ test("fresh database applies every migration in order and records them", () => {
   assert.ok(reportingColumn, "meta_connections.campaign_reporting_enabled should exist after 014");
   assert.equal(reportingColumn.notnull, 1, "campaign_reporting_enabled must be NOT NULL");
   assert.equal(reportingColumn.dflt_value, "0", "campaign_reporting_enabled must default to Stopped");
+  const browserIntentColumn = connectionColumns.find(
+    (column) => column.name === "browser_intent"
+  );
+  assert.ok(browserIntentColumn, "meta_connections.browser_intent should exist after 015");
+  assert.equal(browserIntentColumn.notnull, 1, "browser_intent must be NOT NULL");
+  assert.equal(
+    browserIntentColumn.dflt_value,
+    "'never_opened'",
+    "browser_intent must default to never_opened (fail-closed)"
+  );
+  const browserGenerationColumn = connectionColumns.find(
+    (column) => column.name === "browser_generation"
+  );
+  assert.ok(browserGenerationColumn, "meta_connections.browser_generation should exist after 015");
+  assert.equal(browserGenerationColumn.notnull, 1, "browser_generation must be NOT NULL");
+  assert.equal(browserGenerationColumn.dflt_value, "0", "browser_generation must default to 0");
   const adAccountColumns = (
     db.prepare("PRAGMA table_info(ad_accounts)").all() as { name: string }[]
   ).map((column) => column.name);
@@ -154,6 +171,7 @@ test("011 introduces users.is_active after the original schema migrations", () =
     stage(fileNamed("012_add_meta_connections.sql"));
     stage(fileNamed("013_meta_connection_provisioning.sql"));
     stage(fileNamed("014_add_meta_connection_reporting.sql"));
+    stage(fileNamed("015_add_meta_connection_browser_intent.sql"));
     const applied = (
       db.prepare("SELECT name FROM _migrations ORDER BY name").all() as { name: string }[]
     ).map((row) => row.name);
@@ -226,6 +244,87 @@ test("014 adds a fail-closed campaign reporting switch to existing Meta connecti
       .prepare("SELECT campaign_reporting_enabled FROM meta_connections WHERE id = ?")
       .get("conn-1") as { campaign_reporting_enabled: number };
     assert.equal(Number(after.campaign_reporting_enabled), 1, "re-running 014 must not reset reporting state");
+  } finally {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("015 adds fail-closed browser intent columns to existing Meta connections", () => {
+  const dir = mkdtempSync(join(tmpdir(), "migrate-browser-intent-"));
+  const db = createTestDb();
+  try {
+    // A database that already holds a real connection but has never seen 015.
+    for (const file of ALL_FILES.slice(0, ALL_FILES.indexOf("015_add_meta_connection_browser_intent.sql"))) {
+      copyFileSync(join(MIGRATIONS_DIR, file), join(dir, file));
+    }
+    runMigrations(db, dir);
+
+    // Asserted BEFORE the migration runs, so this proves 015 is what adds them
+    // rather than merely finding them already present.
+    const before = (
+      db.prepare("PRAGMA table_info(meta_connections)").all() as { name: string }[]
+    ).map((column) => column.name);
+    assert.ok(!before.includes("browser_intent"), "migrations through 014 must not define browser_intent");
+    assert.ok(!before.includes("browser_generation"), "migrations through 014 must not define browser_generation");
+
+    db.prepare(
+      `INSERT INTO meta_connections (id, name, status, profile_id, created_at, updated_at)
+       VALUES ('conn-1', 'Existing connection', 'unverified', 'profile-1', ?, ?)`
+    ).run("2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z");
+
+    copyFileSync(
+      join(MIGRATIONS_DIR, "015_add_meta_connection_browser_intent.sql"),
+      join(dir, "015_add_meta_connection_browser_intent.sql")
+    );
+    runMigrations(db, dir);
+
+    const columns = db
+      .prepare("PRAGMA table_info(meta_connections)")
+      .all() as { name: string; notnull: number; dflt_value: string | null }[];
+    const intent = columns.find((c) => c.name === "browser_intent");
+    const generation = columns.find((c) => c.name === "browser_generation");
+
+    assert.ok(intent, "meta_connections.browser_intent should exist after 015");
+    assert.equal(intent.notnull, 1, "browser_intent must be NOT NULL");
+    assert.equal(intent.dflt_value, "'never_opened'", "browser_intent must default to never_opened");
+    assert.ok(generation, "meta_connections.browser_generation should exist after 015");
+    assert.equal(generation.notnull, 1, "browser_generation must be NOT NULL");
+    assert.equal(generation.dflt_value, "0", "browser_generation must default to 0");
+
+    // The migration must not invent operator intent on a pre-existing row:
+    // it reads back as never_opened / 0, which asserts nothing about a real
+    // browser in either direction.
+    const row = db
+      .prepare("SELECT browser_intent, browser_generation FROM meta_connections WHERE id = ?")
+      .get("conn-1") as { browser_intent: string; browser_generation: number };
+    assert.equal(row.browser_intent, "never_opened", "an existing connection must default to never_opened");
+    assert.equal(Number(row.browser_generation), 0, "an existing connection must default to generation 0");
+
+    // The CHECK really is enforced, not merely documented in a comment.
+    assert.throws(
+      () =>
+        db
+          .prepare("UPDATE meta_connections SET browser_intent = 'operator_confused' WHERE id = ?")
+          .run("conn-1"),
+      /CHECK constraint failed/
+    );
+    assert.throws(
+      () =>
+        db.prepare("UPDATE meta_connections SET browser_generation = -1 WHERE id = ?").run("conn-1"),
+      /CHECK constraint failed/
+    );
+
+    // Re-running must not reset a state that has since been written.
+    db.prepare(
+      "UPDATE meta_connections SET browser_intent = 'operator_stopped', browser_generation = 7 WHERE id = ?"
+    ).run("conn-1");
+    runMigrations(db, dir);
+    const after = db
+      .prepare("SELECT browser_intent, browser_generation FROM meta_connections WHERE id = ?")
+      .get("conn-1") as { browser_intent: string; browser_generation: number };
+    assert.equal(after.browser_intent, "operator_stopped", "re-running 015 must not reset browser intent");
+    assert.equal(Number(after.browser_generation), 7, "re-running 015 must not reset the generation");
   } finally {
     db.close();
     rmSync(dir, { recursive: true, force: true });

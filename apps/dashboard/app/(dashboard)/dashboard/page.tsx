@@ -1,6 +1,5 @@
 import {
   AlertTriangle,
-  CalendarRange,
   Clock,
   Inbox,
   SlidersHorizontal,
@@ -22,7 +21,8 @@ import { CampaignPerformanceTable } from "@/components/dashboard/campaign-perfor
 import { ChartSection } from "@/components/dashboard/chart-section";
 import { AdvancedReportingSection } from "@/components/dashboard/advanced-reporting-section";
 import { DataExportButton } from "@/components/dashboard/data-export-button";
-import { DashboardEmptyState } from "@/components/dashboard/dashboard-empty-state";
+import { Region, RegionHeader } from "@/components/ui/region";
+import { StateBlock } from "@/components/ui/state-block";
 import { getClientPackageFeatures } from "@/lib/package-features";
 import { resolveChartableMetrics } from "@/lib/campaign-chart";
 import { getDashboardLanguage } from "@/lib/i18n/language";
@@ -33,8 +33,21 @@ import {
   formatRange,
 } from "@/lib/i18n/format";
 
+/**
+ * `?range=` arrives as a STRING, so it is normalized to the numeric
+ * `ReportingPeriod` here. `isReportingPeriod` is a type GUARD — it
+ * validates but does not convert — so passing the raw string through made
+ * `current` a string like "90" while the selector compares it against the
+ * NUMBER 90. Every non-default period therefore rendered with no active
+ * chip. `Number()` before the guard keeps the guard as the authority on
+ * what is allowed while guaranteeing a number downstream.
+ */
 function resolveReportingPeriod(value: unknown): ReportingPeriod {
-  return isReportingPeriod(value) ? value : DEFAULT_REPORTING_PERIOD;
+  if (value === undefined || value === null || value === "") {
+    return DEFAULT_REPORTING_PERIOD;
+  }
+  const candidate = typeof value === "string" ? Number(value) : value;
+  return isReportingPeriod(candidate) ? candidate : DEFAULT_REPORTING_PERIOD;
 }
 
 export default async function DashboardPage({
@@ -97,84 +110,95 @@ export default async function DashboardPage({
       : null;
 
   return (
-    <div className="flex min-w-0 flex-col gap-5">
-      <section className="relative overflow-hidden rounded-lg border border-border bg-card shadow-sm">
-        {/* Subtle layered background: two blurred radial glows + a faint
-            grid. Purely decorative — aria-hidden and pointer-events-none. */}
-        <div aria-hidden="true" className="pointer-events-none absolute inset-0">
-          <div className="absolute -top-24 -end-20 size-64 rounded-full bg-primary/10 blur-3xl" />
-          <div className="absolute -bottom-28 -start-14 size-56 rounded-full bg-chart-2/10 blur-3xl" />
-          <div className="hero-grid absolute inset-0 opacity-[0.05] dark:opacity-[0.07]" />
+    <div className="flex min-w-0 flex-col gap-(--s-5)">
+      {/*
+        LEVEL 1 — PAGE CONTEXT.
+
+        Deliberately NOT a card and not a hero block: the shell already
+        provides the chrome frame, so the page title sits directly on the
+        page canvas and the DATA below sits in surfaces. That is what
+        produces the hierarchy — context recedes, data leads.
+
+        The title, the reporting window and the "as of" capture time are one
+        ruled band because they are one fact ("this window, as of this
+        moment"), and the controls live on the same band as the label they
+        belong to. The window is expressed as a solid accent rail, the
+        strongest accent on the page, so the reporting period is never
+        ambiguous — a report about the wrong window is worse than no report.
+      */}
+      <div className="flex min-w-0 flex-col gap-(--s-4)">
+        <div className="flex min-w-0 flex-col gap-(--s-3)">
+          <h1 className="text-t2 font-semibold text-ink">{t.dashboardTitle}</h1>
+          <p className="text-t-1 text-ink-2">{t.dashboardSubtitle}</p>
         </div>
 
-        <div className="relative flex min-w-0 flex-col gap-4 p-5">
-          <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
-            <div className="flex min-w-0 flex-col gap-1">
-              <h1 className="text-xl font-semibold tracking-tight">
-                {t.dashboardTitle}
-              </h1>
-              <p className="text-xs text-muted-foreground">
-                {t.dashboardSubtitle}
-              </p>
-            </div>
-
-            {clientId && data ? (
-              <div className="flex shrink-0 flex-col items-start gap-1 text-xs text-muted-foreground md:items-end">
-                <span className="inline-flex items-center gap-1.5">
-                  <CalendarRange className="size-3.5" aria-hidden="true" />
-                  {formatRange(lang, data.period.range)}
+        {clientId ? (
+          <div className="flex min-w-0 flex-col gap-(--s-3) border-t border-rule-strong pt-(--s-3)">
+            <div className="flex flex-wrap items-start justify-between gap-x-(--s-5) gap-y-(--s-3)">
+              {/*
+                The reporting window is stated as text FIRST, then the
+                control that changes it. Reading the value before touching
+                the control is what prevents reporting on the wrong window.
+              */}
+              <div className="flex min-w-0 flex-col gap-(--s-1)">
+                <span className="text-t-2 font-medium text-ink-2">
+                  {t.reportingRangeLabel}
                 </span>
-                {lastCapturedAt ? (
-                  <span className="inline-flex items-center gap-1.5">
-                    <Clock className="size-3.5" aria-hidden="true" />
-                    {t.lastUpdate}{" "}
-                    {formatDateTime(lang, lastCapturedAt)}
+                {data ? (
+                  <span className="inline-flex items-center gap-(--s-2)">
+                    <span
+                      data-slot="window-rail"
+                      aria-hidden="true"
+                      className="h-(--s-4) w-0.5 shrink-0 rounded-(--r-pill) bg-brand"
+                    />
+                    <span className="text-t1 font-semibold tabular-nums text-ink">
+                      {formatRange(lang, data.period.range)}
+                    </span>
                   </span>
                 ) : null}
               </div>
-            ) : null}
-          </div>
 
-          {clientId ? (
-            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-border/60 pt-4">
-              <span className="text-xs font-medium text-muted-foreground">
-                {t.reportingRangeLabel}
-              </span>
-              <div className="flex shrink-0 flex-wrap items-center gap-2">
-                {features?.dataExport ? <DataExportButton period={period} /> : null}
-                <PeriodSelector current={period} lang={lang} />
-              </div>
+              {lastCapturedAt ? (
+                <div className="flex min-w-0 flex-col items-start gap-(--s-1) md:items-end">
+                  <span className="text-t-2 font-medium text-ink-2">
+                    {t.lastUpdate}
+                  </span>
+                  <span className="inline-flex items-center gap-(--s-15) text-t-1 tabular-nums text-ink">
+                    <Clock className="size-(--icon-sm) text-ink-2" aria-hidden="true" />
+                    <bdi>{formatDateTime(lang, lastCapturedAt)}</bdi>
+                  </span>
+                </div>
+              ) : null}
             </div>
-          ) : null}
-        </div>
-      </section>
 
+            <div className="flex flex-wrap items-center gap-(--s-2)">
+              <PeriodSelector current={period} lang={lang} />
+              {features?.dataExport ? <DataExportButton period={period} /> : null}
+            </div>
+          </div>
+        ) : null}
+      </div>
+
+      {/* LEVEL 2 — PRIMARY KPIs. One ruled strip; see KpiCards. */}
       {loadError ? (
-        <DashboardEmptyState
-          tone="destructive"
+        <StateBlock
+          tone="critical"
           icon={AlertTriangle}
-          message={t.errorLoadingData}
-          className="h-32"
+          title={t.errorLoadingData}
         />
       ) : data === null ? (
-        <DashboardEmptyState
-          icon={UserRound}
-          message={t.noClientAccount}
-          className="h-32"
-        />
+        <StateBlock icon={UserRound} title={t.noClientAccount} />
       ) : visibleKpis.length === 0 ? (
-        <DashboardEmptyState
+        <StateBlock
           icon={SlidersHorizontal}
-          message={t.noKpisActive}
-          hint={t.noKpisActiveHint}
-          className="h-32"
+          title={t.noKpisActive}
+          description={t.noKpisActiveHint}
         />
       ) : data.snapshotCount === 0 ? (
-        <DashboardEmptyState
+        <StateBlock
           icon={Inbox}
-          message={t.noDataRecorded}
-          hint={t.noDataRecordedHint}
-          className="h-32"
+          title={t.noDataRecorded}
+          description={t.noDataRecordedHint}
         />
       ) : (
         <KpiCards
@@ -185,22 +209,10 @@ export default async function DashboardPage({
         />
       )}
 
-      <section className="flex min-w-0 flex-col gap-3 rounded-lg border border-border bg-card p-4 shadow-sm">
-        <div className="flex flex-col gap-0.5">
-          <h2 className="text-sm font-semibold">{t.campaignTableTitle}</h2>
-          <p className="text-[0.7rem] leading-4 text-muted-foreground">
-            {tpl(t.campaignTableDescription, {
-              period: formatNumber(lang, period),
-            })}
-          </p>
-        </div>
-        <CampaignPerformanceTable
-          campaigns={data?.campaigns ?? []}
-          visibleKpis={visibleKpis}
-          lang={lang}
-        />
-      </section>
-
+      {/* LEVEL 3 — TREND / ANALYTICAL CONTENT. Moved directly under the KPI
+          strip: the trend belongs to the headline numbers, and the campaign
+          table is the detailed layer that follows. No data, query, or
+          aggregation changed — only the order the sections are composed in. */}
       {features?.charts ? (
         <ChartSection
           campaigns={data?.campaigns ?? []}
@@ -208,6 +220,28 @@ export default async function DashboardPage({
           period={period}
         />
       ) : null}
+
+      {/*
+        LEVEL 4 — DETAILED DATA. The table brings its own frame, so this
+        section stays unframed and the header band does the separating. The
+        ad-account label moved INTO the campaign cell, so the header names
+        only what is still its own column.
+      */}
+      <Region variant="plain">
+        <RegionHeader
+          headingLevel={2}
+          title={t.campaignTableTitle}
+          description={tpl(t.campaignTableDescription, {
+            period: formatNumber(lang, period),
+          })}
+        />
+        <CampaignPerformanceTable
+          campaigns={data?.campaigns ?? []}
+          visibleKpis={visibleKpis}
+          lang={lang}
+        />
+      </Region>
+
       {features?.advancedReporting ? (
         <AdvancedReportingSection lang={lang} />
       ) : null}

@@ -25,7 +25,7 @@ export function DashboardEmptyState({
     <div
       data-slot="dashboard-empty-state"
       className={cn(
-        "flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed p-6 text-center",
+        "flex flex-col items-center justify-center gap-(--s-2) rounded-lg border border-dashed p-(--s-5) text-center",
         isDestructive
           ? "border-destructive/40 bg-destructive/5 text-destructive"
           : "border-border bg-muted/40 text-muted-foreground",
@@ -41,9 +41,9 @@ export function DashboardEmptyState({
         )}
         aria-hidden="true"
       />
-      <p className="text-sm font-medium">{message}</p>
+      <p className="text-t-1 font-medium">{message}</p>
       {hint ? (
-        <p className="text-xs text-muted-foreground">{hint}</p>
+        <p className="text-t-2 text-muted-foreground">{hint}</p>
       ) : null}
     </div>
   );

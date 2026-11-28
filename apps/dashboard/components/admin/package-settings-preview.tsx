@@ -27,9 +27,9 @@ import {
 
 function Row({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex items-start justify-between gap-3 text-sm">
+    <div className="flex items-start justify-between gap-(--s-3) text-t-1">
       <span className="text-muted-foreground">{label}</span>
-      <span className="text-left tabular-nums">{value}</span>
+      <span className="text-end tabular-nums">{value}</span>
     </div>
   );
 }
@@ -79,19 +79,19 @@ export function PackageSettingsPreview({ pkg }: { pkg: Package }) {
   ];
 
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex items-center justify-between gap-3">
-        <span className="text-sm font-semibold">{pkg.name}</span>
+    <div className="flex flex-col gap-(--s-2)">
+      <div className="flex items-center justify-between gap-(--s-3)">
+        <span className="text-t-1 font-semibold">{pkg.name}</span>
         {pkg.code !== null && (
-          <span className="rounded-md bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary tabular-nums">
+          <span className="rounded-md bg-primary/10 px-(--s-2) py-(--s-05) text-t-2 font-medium text-primary tabular-nums">
             {pkg.code}
           </span>
         )}
       </div>
       {pkg.description && (
-        <p className="text-xs text-muted-foreground">{pkg.description}</p>
+        <p className="text-t-2 text-muted-foreground">{pkg.description}</p>
       )}
-      <div className="flex flex-col gap-2 border-t border-border pt-3">
+      <div className="flex flex-col gap-(--s-2) border-t border-border pt-(--s-3)">
         <Row
           label={t.pkgCollectionFrequency}
           value={String(pkg.collectionFrequency)}

@@ -6,6 +6,20 @@ import {
 } from "@/lib/i18n/strings";
 
 /**
+ * The single timezone every dashboard timestamp is DISPLAYED in.
+ *
+ * Stored timestamps stay UTC and the domain/repositories stay UTC-aware;
+ * only presentation converts. The named zone (never a numeric offset) is
+ * used so the platform's timezone database — not this file — decides the
+ * actual offset, so an Iran rule change is picked up automatically.
+ *
+ * Pinning it here (rather than relying on the ambient default) is what
+ * makes output identical across server components (Node) and client
+ * components (browser), which otherwise disagree on the machine's zone.
+ */
+export const REPORTING_TIME_ZONE = "Asia/Tehran";
+
+/**
  * Shared locale-aware date/number formatters for the dashboard group.
  * Formatter instances are cached per locale to avoid recreating
  * Intl objects on every call (cheap and stable). Output is identical to
@@ -21,6 +35,7 @@ function dateFormatterFor(lang: AppLanguage): Intl.DateTimeFormat {
   let formatter = dateFormatters.get(locale);
   if (!formatter) {
     formatter = new Intl.DateTimeFormat(locale, {
+      timeZone: REPORTING_TIME_ZONE,
       year: "numeric",
       month: "long",
       day: "numeric",
@@ -35,6 +50,7 @@ function dateTimeFormatterFor(lang: AppLanguage): Intl.DateTimeFormat {
   let formatter = dateTimeFormatters.get(locale);
   if (!formatter) {
     formatter = new Intl.DateTimeFormat(locale, {
+      timeZone: REPORTING_TIME_ZONE,
       year: "numeric",
       month: "long",
       day: "numeric",

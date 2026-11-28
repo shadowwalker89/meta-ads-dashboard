@@ -16,7 +16,7 @@ export function PackageManagement({ packages }: { packages: Package[] }) {
   const [editing, setEditing] = useState<{ pkg: Package } | "new" | null>(null);
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-(--s-5)">
       <PackageList
         packages={packages}
         onCreate={() => setEditing("new")}

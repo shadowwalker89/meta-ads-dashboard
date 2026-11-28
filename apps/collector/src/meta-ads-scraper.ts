@@ -1,12 +1,26 @@
 import type { Page } from "playwright";
 import { readFileSync } from "node:fs";
 import type { RawCampaignMetrics } from "./raw-campaign-metrics.js";
+import { CampaignExportUnavailableError } from "./campaign-export-error.js";
+import { raceWithAbort, throwIfAborted } from "./abortable.js";
 
 // Meta's own internal instrumentation hook (found directly in the
 // real page HTML, Sprint 5 troubleshooting 2026-08-08) -- not a
 // generated atomic CSS class, much less likely to change on a
 // routine deploy.
 const EXPORT_BUTTON_SELECTOR = '[data-surface="/am/table/tool_bar/lib:quick-export-button"]';
+
+/**
+ * Meta's literal single-cell content for "this account and date range have
+ * nothing to report". Confirmed directly against a real export (Sprint 5
+ * troubleshooting, 2026-08-08/09).
+ *
+ * A named constant because it is now load-bearing in two places — the
+ * whole-file check before the header is interpreted, and the in-loop guard — and
+ * a typo in either would silently convert "empty account" into "failed
+ * collection", which is the exact confusion this module exists to remove.
+ */
+const NO_DATA_SENTINEL = "No data available.";
 
 // Exact column headers confirmed from a real exported CSV
 // (2026-08-08), after enabling Clicks (all), CTR (all), CPC (all),
@@ -15,6 +29,14 @@ const EXPORT_BUTTON_SELECTOR = '[data-surface="/am/table/tool_bar/lib:quick-expo
 // is the one place to fix it.
 const COLUMN_LABELS = {
   scrapedLabel: "Campaign name",
+  /**
+   * Meta's own "Campaign ID" column. Read when the account's Customize columns
+   * setup includes it, so a campaign can be matched by its stable Meta id
+   * rather than by its current name. Absent on accounts that do not export it,
+   * in which case `metaCampaignId` stays null and the collector falls back to
+   * label matching.
+   */
+  metaCampaignId: "Campaign ID",
   impressions: "Impressions",
   clicks: "Link clicks",
   linkClicks: "Link clicks",
@@ -109,15 +131,24 @@ export function parseCsv(content: string): string[][] {
  * a warning and continues rather than failing the whole job over a
  * view-switch that may not even be necessary in that case.
  */
-async function switchToAllAdsView(page: Page): Promise<void> {
+async function switchToAllAdsView(
+  page: Page,
+  signal?: AbortSignal
+): Promise<void> {
   try {
     await page
       .getByRole("link", { name: "All ads", exact: true })
       .first()
-      .click({ timeout: 15_000 });
+      .click({ timeout: 15_000, signal });
     console.log('[Collector] switched to "All ads" view');
-    await page.waitForTimeout(2000);
-  } catch {
+    // `page.waitForTimeout` takes no signal in Playwright 1.62, so the pause is
+    // raced against the signal rather than replaced with a local timer: the real
+    // call is kept, so production behaviour is unchanged, but a timed-out
+    // collection is not parked here for two more seconds before it can release
+    // its connection slot.
+    await raceWithAbort(page.waitForTimeout(2000), signal);
+  } catch (error) {
+    if (signal?.aborted) throw error;
     console.warn(
       '[Collector] could not find/click the "All ads" tab — continuing with whatever view is currently active'
     );
@@ -125,51 +156,105 @@ async function switchToAllAdsView(page: Page): Promise<void> {
 }
 
 /**
- * Clicks Meta's "Quick export" button, waits for the real file
- * download, and parses it into RawCampaignMetrics rows. Requires the
- * ad account's Campaigns view to already have the columns in
- * COLUMN_LABELS enabled via "Customize columns" (a one-time, per
- * -account setup step -- see project notes) -- if a column is
- * missing, that field is left as an empty string rather than failing
- * the whole row, and MetricsParser will normalize it to 0.
+ * Clicks Meta's "Quick export" button, waits for the real file download, and
+ * parses it into RawCampaignMetrics rows.
+ *
+ * Requires the ad account's Campaigns view to already have the columns in
+ * COLUMN_LABELS enabled via "Customize columns" (a one-time, per-account setup
+ * step). An OPTIONAL column that is absent leaves that field empty/null, which
+ * MetricsParser normalises. The ONE structural requirement is the campaign-name
+ * column: without it there is no campaign identity at all, so a missing one is a
+ * failure rather than an empty result — see `CampaignExportUnavailableError`.
+ *
+ * EMPTY IS NOT FAILURE, AND FAILURE IS NOT EMPTY
+ *
+ * The single legitimate empty outcome is Meta's literal "No data available."
+ * row, which is skipped and yields `[]`. Everything else that stops the export
+ * from completing — a missing Quick-export control, a download that produced no
+ * file, a CSV with no rows, a header without the campaign-name column — throws
+ * `CampaignExportUnavailableError` so the orchestrator records a failed
+ * `CollectorJob`. Returning `[]` for those was silent data loss reported as
+ * success; the distinction is the whole reason that error type exists.
+ *
+ * WHAT IS LOGGED
+ *
+ * Shape only: byte count, parsed row count, header names, and how many rows
+ * became campaigns. Never the CSV body, never per-campaign values. An export
+ * contains client campaign names and spend, so this file's stdout lands in the
+ * systemd journal; a full dump there is a client-data disclosure, and a
+ * diagnostic that was explicitly marked temporary outlived its purpose.
  */
 export async function scrapeCampaignTable(
   page: Page,
-  downloadTimeoutMs = 90_000
+  downloadTimeoutMs = 90_000,
+  signal?: AbortSignal
 ): Promise<RawCampaignMetrics[]> {
-  await switchToAllAdsView(page);
+  throwIfAborted(signal);
+  await switchToAllAdsView(page, signal);
 
   const exportButton = page.locator(EXPORT_BUTTON_SELECTOR);
 
   if ((await exportButton.count()) === 0) {
-    console.warn("[Collector] export button not found on the page — cannot read campaign data");
-    return [];
+    throw new CampaignExportUnavailableError(
+      "export_control_unavailable",
+      "Meta's Quick export control was not present on the ad account report page. " +
+        "Either Ads Manager did not load (not signed in, or a Meta-side error page) " +
+        "or Meta changed this UI and the selector needs re-verifying against the real DOM."
+    );
   }
 
-  const downloadPromise = page.waitForEvent("download", { timeout: downloadTimeoutMs });
-  await exportButton.first().click();
+  // Registered BEFORE the click, exactly as before: the download can arrive
+  // before the click's promise resolves, and a listener attached afterwards
+  // would miss the only event that matters.
+  const downloadPromise = page.waitForEvent("download", {
+    timeout: downloadTimeoutMs,
+    signal,
+  });
+  await exportButton.first().click({ signal });
   console.log("[Collector] export requested, waiting for file...");
 
   const download = await downloadPromise;
   const filePath = await download.path();
 
   if (!filePath) {
-    console.warn("[Collector] export download did not produce a readable file");
-    return [];
+    throw new CampaignExportUnavailableError(
+      "download_not_produced",
+      "Meta reported an export download but Playwright could not read a file from it. " +
+        "Usually an account permission or export-quota problem on Meta's side."
+    );
   }
 
   const csvContent = readFileSync(filePath, "utf-8");
-
-  // TEMPORARY diagnostic (Sprint 5 troubleshooting) -- prints exactly
-  // what Meta's export actually contained, so a "0 rows found" result
-  // can be understood directly from these logs instead of guessing.
-  // Safe to remove once row counts look right consistently.
-  console.log("[Collector][debug] raw export CSV:");
-  console.log(csvContent);
-
   const rows = parseCsv(csvContent);
 
+  // Shape only — see the "WHAT IS LOGGED" note above.
+  const headerNames = rows.length > 0 ? rows[0] : [];
+  console.log(
+    `[Collector] export received: bytes=${Buffer.byteLength(csvContent, "utf8")} ` +
+      `parsedRows=${rows.length} columns=${headerNames.length}`
+  );
+  if (headerNames.length > 0) {
+    console.log(`[Collector] export columns: ${headerNames.join(", ")}`);
+  }
+
   if (rows.length === 0) {
+    throw new CampaignExportUnavailableError(
+      "csv_structurally_invalid",
+      `The downloaded export contained no parsable rows (${Buffer.byteLength(
+        csvContent,
+        "utf8"
+      )} bytes). Meta does not produce an empty file for an account with no data — it produces a single "No data available." row — so this is a broken export, not an empty account.`
+    );
+  }
+
+  // Meta's "nothing to report" file is a SINGLE cell and has NO header row at
+  // all. It therefore has to be recognised here, before any header is
+  // interpreted — the campaign-name column check below would otherwise read this
+  // legitimate empty result as a CSV that is missing its columns, and report a
+  // successful empty collection as a broken export. This is the one and only
+  // legitimate empty outcome, and it stays `success`.
+  if (rows.length === 1 && rows[0].length === 1 && rows[0][0] === NO_DATA_SENTINEL) {
+    console.log("[Collector] Meta reported no data for this account and date range");
     return [];
   }
 
@@ -178,6 +263,7 @@ export async function scrapeCampaignTable(
 
   const indices = {
     scrapedLabel: columnIndex(COLUMN_LABELS.scrapedLabel),
+    metaCampaignId: columnIndex(COLUMN_LABELS.metaCampaignId),
     impressions: columnIndex(COLUMN_LABELS.impressions),
     clicks: columnIndex(COLUMN_LABELS.clicks),
     linkClicks: columnIndex(COLUMN_LABELS.linkClicks),
@@ -205,24 +291,40 @@ export async function scrapeCampaignTable(
   };
 
   if (indices.scrapedLabel === -1) {
-    console.warn(
-      `[Collector] export CSV is missing the "${COLUMN_LABELS.scrapedLabel}" column — check the account's Customize columns setup`
+    // The one structural requirement. Without a campaign name there is no
+    // campaign to attach an InsightSnapshot to, so continuing would record a
+    // successful collection that stored nothing.
+    const present = header.join(", ");
+    throw new CampaignExportUnavailableError(
+      "campaign_column_missing",
+      `The export CSV has no "${COLUMN_LABELS.scrapedLabel}" column (present: ${present}). ` +
+        "This is an operator fix, not a code fix: add the column to this ad account's " +
+        '"Customize columns" setup in Ads Manager.'
     );
-    return [];
   }
 
   const results: RawCampaignMetrics[] = [];
+  let rowsWithoutLabel = 0;
 
   for (const row of rows.slice(1)) {
     // Meta prints a literal "No data available." single-column row
     // when the account/date-range has nothing to report -- not an
-    // error, just genuinely empty.
-    if (row.length === 1 && row[0] === "No data available.") {
+    // error, just genuinely empty. This is the ONLY legitimate empty
+    // result, and it stays a successful collection with nothing to record.
+    // The whole-file case is handled before the header is read (the file
+    // has no header); this guard covers it appearing as a data row.
+    if (row.length === 1 && row[0] === NO_DATA_SENTINEL) {
       continue;
     }
 
     const scrapedLabel = row[indices.scrapedLabel];
-    if (!scrapedLabel) continue;
+    // A single unlabelled row among labelled ones is tolerated so one bad row
+    // cannot discard a whole export, but it is counted: a run that quietly drops
+    // rows is exactly the kind of thing this logging exists to make visible.
+    if (!scrapedLabel) {
+      rowsWithoutLabel += 1;
+      continue;
+    }
 
     const field = (index: number) => (index >= 0 ? (row[index] ?? "") : "");
     // Like field(), but null when the column is missing entirely (an
@@ -232,10 +334,14 @@ export async function scrapeCampaignTable(
 
     results.push({
       scrapedLabel,
-      // Campaign ID is not read from the CSV here: it was NOT present
-      // in the 2026-08-08 confirmed export columns. The parser's alias
-      // table still knows the column (for fixture/deterministic tests).
-      metaCampaignId: null,
+      // Meta's stable "Campaign ID", when this account exports it. It is the
+      // campaign's real identity and is what lets a RENAME reuse the existing
+      // Campaign row instead of forking it; accounts that do not export the
+      // column leave this null and fall back to label matching.
+      //
+      // Only ever the raw string as exported — normalisation of Meta's ids is
+      // MetricsParser's job, not this layer's.
+      metaCampaignId: fieldOrNull(indices.metaCampaignId),
       reportingFrom: fieldOrNull(indices.reportingFrom),
       reportingTo: fieldOrNull(indices.reportingTo),
       impressions: field(indices.impressions),
@@ -262,6 +368,13 @@ export async function scrapeCampaignTable(
       postComments: field(indices.postComments),
     });
   }
+
+  // Counts and a yes/no only — never a campaign name or a metric value.
+  console.log(
+    `[Collector] parsed campaign rows=${results.length}` +
+      (rowsWithoutLabel > 0 ? ` skippedRowsWithoutName=${rowsWithoutLabel}` : "") +
+      ` metaCampaignIdColumn=${indices.metaCampaignId === -1 ? "absent" : "present"}`
+  );
 
   return results;
 }

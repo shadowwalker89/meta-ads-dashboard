@@ -36,7 +36,7 @@ type SaveState =
   | { status: "error"; message: string };
 
 const inputClass =
-  "h-9 w-full rounded-md border border-border bg-background px-3 text-sm focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 outline-none";
+  "h-9 w-full rounded-md border border-border bg-background px-(--s-3) text-t-1 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 outline-none";
 
 export function ClientForm(props: ClientFormProps) {
   const router = useRouter();
@@ -103,17 +103,17 @@ export function ClientForm(props: ClientFormProps) {
   }
 
   return (
-    <section className="flex flex-col gap-4 rounded-lg border border-border bg-card p-4">
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-base font-semibold">{isEdit ? t.clientEdit : t.clientNew}</h2>
+    <section className="flex flex-col gap-(--s-4) rounded-lg border border-border bg-card p-(--s-4)">
+      <div className="flex items-center justify-between gap-(--s-2)">
+        <h2 className="text-t1 font-semibold">{isEdit ? t.clientEdit : t.clientNew}</h2>
         <Button variant="ghost" size="sm" onClick={props.onCancel}>
           {t.clientCancel}
         </Button>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <div className="flex flex-col gap-2">
-          <label htmlFor="client-name" className="text-sm font-medium text-muted-foreground">
+      <div className="grid gap-(--s-4) lg:grid-cols-2">
+        <div className="flex flex-col gap-(--s-2)">
+          <label htmlFor="client-name" className="text-t-1 font-medium text-muted-foreground">
             {t.clientNameLabel}
           </label>
           <input
@@ -124,11 +124,11 @@ export function ClientForm(props: ClientFormProps) {
             className={inputClass}
           />
           {name.trim().length === 0 && saveState.status === "saving" && (
-            <p className="text-xs text-destructive">{t.clientNameRequired}</p>
+            <p className="text-t-2 text-destructive">{t.clientNameRequired}</p>
           )}
         </div>
-        <div className="flex flex-col gap-2">
-          <label htmlFor="client-business" className="text-sm font-medium text-muted-foreground">
+        <div className="flex flex-col gap-(--s-2)">
+          <label htmlFor="client-business" className="text-t-1 font-medium text-muted-foreground">
             {t.clientBusinessLabel}
           </label>
           <input
@@ -141,9 +141,9 @@ export function ClientForm(props: ClientFormProps) {
         </div>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <div className="flex flex-col gap-2">
-          <label htmlFor="client-email" className="text-sm font-medium text-muted-foreground">
+      <div className="grid gap-(--s-4) lg:grid-cols-2">
+        <div className="flex flex-col gap-(--s-2)">
+          <label htmlFor="client-email" className="text-t-1 font-medium text-muted-foreground">
             {t.clientEmailLabel}
           </label>
           <input
@@ -156,8 +156,8 @@ export function ClientForm(props: ClientFormProps) {
             className={inputClass}
           />
         </div>
-        <div className="flex flex-col gap-2">
-          <label htmlFor="client-package" className="text-sm font-medium text-muted-foreground">
+        <div className="flex flex-col gap-(--s-2)">
+          <label htmlFor="client-package" className="text-t-1 font-medium text-muted-foreground">
             {t.clientPackageLabel}
           </label>
           <select
@@ -179,7 +179,7 @@ export function ClientForm(props: ClientFormProps) {
       </div>
 
       {isEdit && (
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-(--s-2)">
           <input
             id="client-active"
             type="checkbox"
@@ -190,13 +190,13 @@ export function ClientForm(props: ClientFormProps) {
             }}
             className="size-4 rounded border-border accent-primary"
           />
-          <label htmlFor="client-active" className="text-sm font-medium text-muted-foreground">
+          <label htmlFor="client-active" className="text-t-1 font-medium text-muted-foreground">
             {isActive ? t.clientActive : t.clientInactive}
           </label>
         </div>
       )}
 
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-(--s-3)">
         <Button onClick={handleSave} disabled={!canSave}>
           {saveState.status === "saving"
             ? t.clientCreateSaving
@@ -205,10 +205,10 @@ export function ClientForm(props: ClientFormProps) {
               : t.clientNew}
         </Button>
         {saveState.status === "success" && (
-          <p className="text-sm text-emerald-600">{isEdit ? t.clientUpdated : t.clientCreated}</p>
+          <p className="text-t-1 text-emerald-600">{isEdit ? t.clientUpdated : t.clientCreated}</p>
         )}
         {saveState.status === "error" && (
-          <p className="text-sm text-destructive">{saveState.message}</p>
+          <p className="text-t-1 text-destructive">{saveState.message}</p>
         )}
       </div>
     </section>

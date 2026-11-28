@@ -5,7 +5,6 @@ import {
   useCallback,
   useContext,
   useMemo,
-  useState,
 } from "react";
 import { useRouter } from "next/navigation";
 import { cn } from "@/lib/utils";
@@ -24,8 +23,8 @@ export interface LanguageContextValue {
   dir: "rtl" | "ltr";
   /** The string dictionary for the active language. */
   strings: DashboardStrings;
-  /** Switches the language: updates the cookie + client state and tells
-   *  the server to re-render so server components pick up the new value. */
+  /** Switches the language: writes the cookie and asks the server to
+   *  re-render, which is what updates `lang`/`dir` on <html>. */
   setLang: (lang: AppLanguage) => void;
 }
 
@@ -54,26 +53,34 @@ export function useDashboardLang(): LanguageContextValue {
 }
 
 /**
- * Client language provider for the dashboard group. Owns the `dir`/
- * `lang`/font wrapper so direction and typeface flip with the selected
- * language, and persists the choice in the `dashboard-lang` cookie
- * (the single source of truth the server layout reads).
+ * Client language provider for the dashboard group.
+ *
+ * It no longer OWNS direction. `<html lang dir>` is the single source of
+ * direction truth and is set server-side in app/layout.tsx from the same
+ * `dashboard-lang` cookie. This provider now only exposes the resolved
+ * language, the derived direction (for components that need to position
+ * something physically, e.g. a Sheet side), and the string dictionary.
+ *
+ * Keeping a mirrored `dir` on the wrapper is a derived mirror of the same
+ * server value, not a second authority: both come from one render.
  */
 export function LanguageProvider({
-  lang: initialLang,
+  lang,
   children,
 }: {
   lang: AppLanguage;
   children: React.ReactNode;
 }) {
   const router = useRouter();
-  const [lang, setLangState] = useState<AppLanguage>(initialLang);
   const dir: "rtl" | "ltr" = lang === "fa" ? "rtl" : "ltr";
   const strings = DASHBOARD_STRINGS[lang];
 
+  // No local state: the cookie is written and the server re-render flips
+  // `lang`/`dir` on <html>. Setting local state as well would leave the
+  // client tree showing the new direction while the document root (and
+  // therefore every portal) still showed the old one for a round trip.
   const setLang = useCallback(
     (next: AppLanguage) => {
-      setLangState(next);
       document.cookie = `${LANG_COOKIE}=${next}; path=/; max-age=${LANGUAGE_COOKIE_MAX_AGE}; samesite=lax`;
       router.refresh();
     },

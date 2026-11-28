@@ -2,7 +2,7 @@
 
 import { useState, type PointerEvent } from "react";
 import type { UserRole } from "@repo/shared";
-import { Sidebar, SidebarToggle, useSidebarState } from "@/components/layout/sidebar";
+import { Sidebar, useSidebarState } from "@/components/layout/sidebar";
 
 export function SidebarShell({
   role,
@@ -30,13 +30,13 @@ export function SidebarShell({
       <Sidebar
         role={role}
         collapsed={!expanded}
+        onToggle={toggleCollapsed}
         onPointerEnter={handlePointerEnter}
         onPointerLeave={handlePointerLeave}
       />
-      <SidebarToggle collapsed={collapsed} onToggle={toggleCollapsed} />
       <div className="flex min-w-0 flex-1 flex-col">
         {topbar}
-        <main className="min-w-0 flex-1 p-4 sm:p-6 lg:p-6">{children}</main>
+        <main className="min-w-0 flex-1 p-(--s-4) sm:p-(--s-5)">{children}</main>
       </div>
     </>
   );

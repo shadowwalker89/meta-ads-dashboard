@@ -1,6 +1,14 @@
 import type { PricingRule } from "@repo/shared";
+import { REPORTING_TIME_ZONE } from "@/lib/i18n/format";
 
+/**
+ * Displayed in the same single reporting timezone as every other
+ * dashboard timestamp (see `@/lib/i18n/format`). The stored value stays
+ * UTC; only this presentation layer converts, via the named zone rather
+ * than a numeric offset.
+ */
 const dateFormatter = new Intl.DateTimeFormat("fa-IR", {
+  timeZone: REPORTING_TIME_ZONE,
   year: "numeric",
   month: "long",
   day: "numeric",

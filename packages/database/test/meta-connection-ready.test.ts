@@ -27,6 +27,11 @@ function connection(overrides: Partial<MetaConnection>): MetaConnection {
     status: "unverified",
     provisioningState: "draft",
     campaignReportingEnabled: false,
+    // No operator browser action has been recorded. Spelled out explicitly (as
+    // `create()` does in SQL) rather than left implicit, so this fixture cannot
+    // silently drift from the fail-closed default the migration installs.
+    browserIntent: "never_opened",
+    browserGeneration: 0,
     createdByUserId: null,
     profileId: "profile-1",
     lastVerifiedAt: null,

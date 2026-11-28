@@ -4,10 +4,29 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-User=collector
 WorkingDirectory=/home/collector/meta-ads-dashboard/apps/collector
 ExecStart=/usr/bin/pnpm start
 Environment=NODE_ENV=production
+
+# USER-SCOPE unit, installed into /home/collector/.config/systemd/user/.
+#
+# `User=` is deliberately absent: the user manager already runs as `collector`,
+# so a `User=` directive here would be redundant at best and rejected by systemd
+# if it ever named a different account.
+#
+# MANDATORY env file (no `-` prefix). The Collector is fail-closed in production:
+# with no BROWSER_CONTROL_SECRET, `resolveCollectorBrowserSource` throws
+# BrowserControlRequiredError at start-up instead of attaching. That is correct
+# application behaviour, but it surfaces as a delayed application error. A hard
+# EnvironmentFile makes a missing file fail loudly at the systemd layer
+# immediately, naming the file.
+#
+# This file holds ONLY what the Collector needs. `.env.production` is deliberately
+# NOT used: it also carries SUPABASE_URL / SUPABASE_ANON_KEY / AUTH_PROVIDER,
+# which belong to the Dashboard and which the Collector never reads. The secret is
+# never a CLI argument, never in this unit file, and never logged.
+EnvironmentFile=/etc/meta-collector.env
+
 TimeoutStartSec=600
 
 StandardOutput=journal

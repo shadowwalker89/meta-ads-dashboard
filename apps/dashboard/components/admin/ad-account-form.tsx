@@ -20,7 +20,7 @@ type SaveState =
   | { status: "error"; message: string };
 
 const inputClass =
-  "h-9 w-full rounded-md border border-border bg-background px-3 text-sm focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 outline-none";
+  "h-9 w-full rounded-md border border-border bg-background px-(--s-3) text-t-1 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 outline-none";
 
 export function AdAccountForm({
   clientId,
@@ -70,23 +70,23 @@ export function AdAccountForm({
   }
 
   return (
-    <section className="flex flex-col gap-4 rounded-lg border border-border bg-card p-4">
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="text-base font-semibold">{t.adAccountNew}</h2>
+    <section className="flex flex-col gap-(--s-4) rounded-lg border border-border bg-card p-(--s-4)">
+      <div className="flex items-center justify-between gap-(--s-2)">
+        <h2 className="text-t1 font-semibold">{t.adAccountNew}</h2>
         <Button variant="ghost" size="sm" onClick={onCancel}>
           {t.clientCancel}
         </Button>
       </div>
 
       {limitReached && (
-        <p className="text-sm text-destructive">
+        <p className="text-t-1 text-destructive">
           {t.adAccountLimitReached}
         </p>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <div className="flex flex-col gap-2">
-          <label htmlFor="ad-account-name" className="text-sm font-medium text-muted-foreground">
+      <div className="grid gap-(--s-4) lg:grid-cols-2">
+        <div className="flex flex-col gap-(--s-2)">
+          <label htmlFor="ad-account-name" className="text-t-1 font-medium text-muted-foreground">
             {t.clientNameLabel}
           </label>
           <input
@@ -97,8 +97,8 @@ export function AdAccountForm({
             className={inputClass}
           />
         </div>
-        <div className="flex flex-col gap-2">
-          <label htmlFor="ad-account-meta-id" className="text-sm font-medium text-muted-foreground">
+        <div className="flex flex-col gap-(--s-2)">
+          <label htmlFor="ad-account-meta-id" className="text-t-1 font-medium text-muted-foreground">
             {t.adAccountMetaIdOptional}
           </label>
           <input
@@ -112,15 +112,15 @@ export function AdAccountForm({
         </div>
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-(--s-3)">
         <Button onClick={handleSave} disabled={!canSave}>
           {saveState.status === "saving" ? t.clientCreateSaving : t.adAccountCreate}
         </Button>
         {saveState.status === "success" && (
-          <p className="text-sm text-emerald-600">{t.adAccountCreated}</p>
+          <p className="text-t-1 text-emerald-600">{t.adAccountCreated}</p>
         )}
         {saveState.status === "error" && (
-          <p className="text-sm text-destructive">{saveState.message}</p>
+          <p className="text-t-1 text-destructive">{saveState.message}</p>
         )}
       </div>
     </section>

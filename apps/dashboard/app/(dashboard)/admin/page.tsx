@@ -66,7 +66,7 @@ export default async function AdminOverviewPage({
 
   return (
     <div className="flex min-w-0 flex-col gap-5">
-      <section className="rounded-lg border border-border bg-card p-4 shadow-sm">
+      <section className="rounded-lg border border-border bg-card p-(--s-4) shadow-sm">
         <AdminPageHeader
           title={t.adminOverviewTitle}
           subtitle={t.adminOverviewSubtitle}
@@ -80,19 +80,19 @@ export default async function AdminOverviewPage({
         />
 
         {data.selectedClient && data.dashboard ? (
-          <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-border/60 pt-3 text-xs text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5">
+          <div className="mt-(--s-3) flex flex-wrap items-center gap-x-(--s-4) gap-y-(--s-15) border-t border-border/60 pt-(--s-3) text-t-2 text-muted-foreground">
+            <span className="inline-flex items-center gap-(--s-15)">
               <Building2 className="size-3.5" aria-hidden="true" />
               <span className="font-medium text-foreground">
                 {data.selectedClient.name}
               </span>
             </span>
-            <span className="inline-flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-(--s-15)">
               <CalendarRange className="size-3.5" aria-hidden="true" />
               {formatRange(lang, data.dashboard.period.range)}
             </span>
             {lastCapturedAt ? (
-              <span className="inline-flex items-center gap-1.5">
+              <span className="inline-flex items-center gap-(--s-15)">
                 <Clock className="size-3.5" aria-hidden="true" />
                 {t.lastUpdate} {formatDateTime(lang, lastCapturedAt)}
               </span>
@@ -113,18 +113,18 @@ export default async function AdminOverviewPage({
             }))}
           />
         ) : (
-          <div className="flex h-32 flex-col items-center justify-center gap-1 rounded-lg border border-dashed bg-muted/40 text-sm text-muted-foreground">
+          <div className="flex h-32 flex-col items-center justify-center gap-(--s-1) rounded-lg border border-dashed bg-muted/40 text-t-1 text-muted-foreground">
             <SlidersHorizontal className="size-4" aria-hidden="true" />
             {t.adminNoData}
           </div>
         )
       ) : (
-        <div className="flex h-40 flex-col items-center justify-center gap-1.5 rounded-lg border border-dashed bg-muted/40 px-4 text-center">
+        <div className="flex h-40 flex-col items-center justify-center gap-(--s-15) rounded-lg border border-dashed bg-muted/40 px-(--s-4) text-center">
           <UserRound className="size-5 text-muted-foreground/60" aria-hidden="true" />
-          <p className="text-sm font-medium text-foreground">
+          <p className="text-t-1 font-medium text-foreground">
             {t.adminNoClientSelected}
           </p>
-          <p className="text-xs text-muted-foreground">
+          <p className="text-t-2 text-muted-foreground">
             {t.adminNoClientSelectedHint}
           </p>
         </div>

@@ -86,6 +86,8 @@ async function startFakeWebsockify(): Promise<FakeWebsockify> {
 interface HarnessOptions {
   /** Connection ids that have a live display, and the backend for each. */
   displays?: Record<string, number>;
+  /** Connections whose CDP listener is NOT loopback-only. */
+  cdpNotLoopback?: string[];
   runtime?: {
     prepare?: (connectionId: string) => Promise<{
       connectionId: string;
@@ -118,11 +120,20 @@ interface HarnessOptions {
   collectLoggedIn?: boolean;
   /** Collection deadline for this server. Shortened so tests do not wait 120s. */
   collectTimeoutMs?: number;
+  /**
+   * Records the activity the routes report to the idle reaper. Optional so
+   * every other test in this file is unaffected.
+   */
+  onActivity?: (connectionId: string) => void;
 }
 
 interface Harness {
   baseUrl: string;
   logs: string[];
+  /** The CDP port each connection would be handed, for leak assertions. */
+  cdpPorts: Map<string, number>;
+  /** Connections whose loopback binding was actually verified, in order. */
+  cdpVerified: string[];
   handoffs: SessionHandoffStore;
   /** Connection ids the verifier was asked about, in order. */
   verifications: string[];
@@ -134,6 +145,8 @@ interface Harness {
   collections: string[];
   /** Browser events the fake collection context observed, in order. */
   collectionEvents: string[];
+  /** Connection ids the routes reported as genuine use, in order. */
+  activity: string[];
   viewerUrl(connectionId: string, grant?: string): string;
 }
 
@@ -311,6 +324,16 @@ async function startHarness(options: HarnessOptions = {}): Promise<Harness> {
       };
     },
   };
+  // A CDP endpoint per connection, mirroring the real display manager's
+  // one-port-per-connection model. Ports are recorded so a test can assert the
+  // value never leaks into a log line.
+  const cdpPorts = new Map<string, number>();
+  const cdpVerified: string[] = [];
+  Object.keys(displays).forEach((connectionId, index) => {
+    cdpPorts.set(connectionId, 7200 + index);
+  });
+
+  const activity: string[] = [];
   const server = new BrowserControlHttpServer({
     runtime,
     credentials: credentialSource,
@@ -318,6 +341,22 @@ async function startHarness(options: HarnessOptions = {}): Promise<Harness> {
     config: { host: "127.0.0.1", port: 0 },
     logger: capturingLogger(logs),
     collectTimeoutMs: options.collectTimeoutMs ?? 5_000,
+    displays: {
+      getCdpEndpoint(connectionId: string) {
+        const port = cdpPorts.get(connectionId);
+        if (port === undefined) throw new Error("Remote browser display is not active");
+        return { host: "127.0.0.1" as const, port };
+      },
+      async assertCdpEndpointLoopback(connectionId: string) {
+        cdpVerified.push(connectionId);
+        if (options.cdpNotLoopback?.includes(connectionId)) {
+          throw new Error("CDP must listen on loopback only");
+        }
+        if (!cdpPorts.has(connectionId)) {
+          throw new Error("Remote browser display is not active");
+        }
+      },
+    } as never,
     ...(options.withoutVerifier ? {} : { verifier: verifier as never, handoffs }),
   });
 
@@ -338,11 +377,19 @@ async function startHarness(options: HarnessOptions = {}): Promise<Harness> {
           auth: authenticator,
         });
 
+  // The reaper is constructed after the server in production (it reads the
+  // server's collection state), so the recorder is installed the same way here.
+  server.setActivityRecorder(
+    options.onActivity ?? ((connectionId: string) => activity.push(connectionId))
+  );
+
   const address = await server.listen();
 
   return {
     baseUrl: `http://127.0.0.1:${address.port}`,
     logs,
+    cdpPorts,
+    cdpVerified,
     handoffs,
     verifications,
     authenticator,
@@ -350,6 +397,7 @@ async function startHarness(options: HarnessOptions = {}): Promise<Harness> {
     closed,
     collections,
     collectionEvents,
+    activity,
     viewerUrl(connectionId: string, grant?: string): string {
       const url = new URL(
         `http://127.0.0.1:${address.port}${BROWSER_CONTROL_ROUTES.websocket}/${connectionId}`
@@ -1482,6 +1530,257 @@ test("http collect: the response carries no HTML, cookies or session material", 
         `the response must not mention ${forbidden}`
       );
     }
+  } finally {
+    await harness.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// /attach — the Collector bridge
+//
+// Chromium's DevTools endpoint has no authentication, so this route is the one
+// place in the product where a bare capability is handed to a remote caller. The
+// tests below are therefore mostly about what it REFUSES: another connection's
+// endpoint, a non-ready browser, a routable listener, and any field that is not
+// the connection id.
+// ---------------------------------------------------------------------------
+
+test("http attach: returns only the connection id and a loopback endpoint", async () => {
+  const harness = await startHarness({ displays: { "profile-alpha": 0 } });
+  try {
+    const result = await call(harness, BROWSER_CONTROL_ROUTES.attach, {
+      grant: await serviceGrant("profile-alpha"),
+      body: { connectionId: "profile-alpha" },
+    });
+
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.body, {
+      connectionId: "profile-alpha",
+      endpoint: { host: "127.0.0.1", port: 7200 },
+    });
+
+    // Nothing that must never leave the process.
+    const serialized = JSON.stringify(result.body);
+    for (const secret of ["vncPassword", "grant", "DISPLAY", "Xauthority", ".collector-session"]) {
+      assert.ok(!serialized.includes(secret), `${secret} must not appear in the attach response`);
+    }
+  } finally {
+    await harness.close();
+  }
+});
+
+test("http attach: the loopback binding is verified at disclosure time", async () => {
+  const harness = await startHarness({ displays: { "profile-alpha": 0 } });
+  try {
+    await call(harness, BROWSER_CONTROL_ROUTES.attach, {
+      grant: await serviceGrant("profile-alpha"),
+      body: { connectionId: "profile-alpha" },
+    });
+    assert.deepEqual(
+      harness.cdpVerified,
+      ["profile-alpha"],
+      "the endpoint is not disclosed until the binding has been re-checked"
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+test("http attach: a routable CDP listener is refused, not disclosed", async () => {
+  // The single most important guarantee on this route: if Chromium is not on
+  // loopback there is no endpoint to hand over, because the endpoint is
+  // unauthenticated.
+  const harness = await startHarness({
+    displays: { "profile-alpha": 0 },
+    cdpNotLoopback: ["profile-alpha"],
+  });
+  try {
+    const result = await call(harness, BROWSER_CONTROL_ROUTES.attach, {
+      grant: await serviceGrant("profile-alpha"),
+      body: { connectionId: "profile-alpha" },
+    });
+
+    assert.equal(result.status, 409);
+    assert.deepEqual(result.body, { error: { code: "session_not_ready" } });
+    assert.ok(
+      !JSON.stringify(result.body).includes("7200"),
+      "a refused attach must not echo the port it refused"
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+test("http attach: a grant for one connection cannot obtain another connection's endpoint", async () => {
+  const harness = await startHarness({
+    displays: { "profile-alpha": 0, "profile-beta": 0 },
+  });
+  try {
+    const result = await call(harness, BROWSER_CONTROL_ROUTES.attach, {
+      grant: await serviceGrant("profile-alpha"),
+      body: { connectionId: "profile-beta" },
+    });
+
+    assert.equal(result.status, 403, "the SIGNED grant is the authority, not the body");
+    assert.deepEqual(result.body, { error: { code: "forbidden" } });
+    assert.ok(
+      !JSON.stringify(result.body).includes("7201"),
+      "beta's port is never disclosed to an alpha caller"
+    );
+    assert.deepEqual(
+      harness.cdpVerified,
+      [],
+      "and the endpoint was not even looked up for the refused connection"
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+test("http attach: each connection gets its own endpoint", async () => {
+  const harness = await startHarness({
+    displays: { "profile-alpha": 0, "profile-beta": 0 },
+  });
+  try {
+    const alpha = await call(harness, BROWSER_CONTROL_ROUTES.attach, {
+      grant: await serviceGrant("profile-alpha"),
+      body: { connectionId: "profile-alpha" },
+    });
+    const beta = await call(harness, BROWSER_CONTROL_ROUTES.attach, {
+      grant: await serviceGrant("profile-beta"),
+      body: { connectionId: "profile-beta" },
+    });
+
+    assert.equal(alpha.status, 200);
+    assert.equal(beta.status, 200);
+    const alphaPort = (alpha.body as { endpoint: { port: number } }).endpoint.port;
+    const betaPort = (beta.body as { endpoint: { port: number } }).endpoint.port;
+    assert.notEqual(alphaPort, betaPort, "two connections never share a CDP port");
+  } finally {
+    await harness.close();
+  }
+});
+
+test("http attach: refuses a body that is anything other than exactly the connection id", async () => {
+  const harness = await startHarness({ displays: { "profile-alpha": 0 } });
+  try {
+    const bad: unknown[] = [
+      {},
+      { connectionId: "profile-alpha", host: "0.0.0.0" },
+      { connectionId: "profile-alpha", port: 1234 },
+      { connectionId: "profile-alpha", metaAdAccountId: "200190087787972" },
+      { connectionId: "profile-alpha", display: ":100" },
+      { connectionId: "profile-alpha", profileDirectory: "/etc/passwd" },
+      { connectionId: 42 },
+      { connectionId: "../profile-alpha" },
+    ];
+
+    for (const body of bad) {
+      const result = await call(harness, BROWSER_CONTROL_ROUTES.attach, {
+        grant: await serviceGrant("profile-alpha"),
+        body,
+      });
+      assert.equal(
+        result.status,
+        400,
+        `${JSON.stringify(body)} must be refused, not partially honoured`
+      );
+    }
+  } finally {
+    await harness.close();
+  }
+});
+
+test("http attach: unauthenticated is 401, wrong method 405, query string 400, not-ready 409", async () => {
+  const harness = await startHarness({ displays: { "profile-alpha": 0 } });
+  try {
+    assert.equal(
+      (await call(harness, BROWSER_CONTROL_ROUTES.attach, { body: { connectionId: "profile-alpha" } }))
+        .status,
+      401
+    );
+    assert.equal(
+      (await call(harness, BROWSER_CONTROL_ROUTES.attach, {
+        grant: await serviceGrant("profile-alpha"),
+        method: "GET",
+      })).status,
+      405
+    );
+    assert.equal(
+      (await call(harness, `${BROWSER_CONTROL_ROUTES.attach}?connectionId=profile-alpha`, {
+        grant: await serviceGrant("profile-alpha"),
+        body: { connectionId: "profile-alpha" },
+      })).status,
+      400
+    );
+    assert.equal(
+      (await call(harness, BROWSER_CONTROL_ROUTES.attach, {
+        grant: await serviceGrant("profile-ghost"),
+        body: { connectionId: "profile-ghost" },
+      })).status,
+      409,
+      "a connection with no session has no endpoint"
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+test("http attach: the port never reaches a log line", async () => {
+  const harness = await startHarness({ displays: { "profile-alpha": 0 } });
+  try {
+    const result = await call(harness, BROWSER_CONTROL_ROUTES.attach, {
+      grant: await serviceGrant("profile-alpha"),
+      body: { connectionId: "profile-alpha" },
+    });
+    assert.equal(result.status, 200);
+
+    const port = harness.cdpPorts.get("profile-alpha");
+    assert.equal(typeof port, "number");
+    const joined = harness.logs.join("\n");
+    assert.ok(
+      !joined.includes(String(port)),
+      `the CDP port ${port} must never be logged — it is a capability reference`
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+test("idle activity: prepare, verify and attach each report genuine use", async () => {
+  const harness = await startHarness({ displays: { "profile-alpha": 0 } });
+  try {
+    for (const route of ["/prepare", "/verify", "/attach"] as const) {
+      const result = await call(harness, route, {
+        grant: await serviceGrant("profile-alpha"),
+        body: { connectionId: "profile-alpha" },
+      });
+      assert.equal(result.status, 200, `${route} must succeed`);
+    }
+    assert.deepEqual(
+      harness.activity,
+      ["profile-alpha", "profile-alpha", "profile-alpha"],
+      "each genuine use of a session must refresh the idle clock"
+    );
+  } finally {
+    await harness.close();
+  }
+});
+
+test("idle activity: a refused prepare reports no activity", async () => {
+  const harness = await startHarness({ displays: { "profile-alpha": 0 } });
+  try {
+    const result = await call(harness, "/prepare", {
+      // A grant for a DIFFERENT connection than the body names.
+      grant: await serviceGrant("profile-beta"),
+      body: { connectionId: "profile-alpha" },
+    });
+    assert.equal(result.status, 403);
+    assert.deepEqual(
+      harness.activity,
+      [],
+      "a body that disagrees with the grant is not activity"
+    );
   } finally {
     await harness.close();
   }

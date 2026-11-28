@@ -8,6 +8,7 @@ import type { BrowserControlAuthenticator } from "./browser-control-service-auth
 import type { BrowserControlConfig } from "./browser-control-config.js";
 import type { ConnectionVerifier } from "./connection-verifier.js";
 import type { SessionHandoffStore } from "./session-handoff.js";
+import type { RemoteBrowserDisplayController } from "./remote-browser-display-manager.js";
 import type { RawCampaignMetrics } from "./raw-campaign-metrics.js";
 import {
   collectAdAccountOnContext,
@@ -76,6 +77,15 @@ export interface BrowserControlServerDeps {
    * behind. Optional: verification is the only thing that writes one.
    */
   readonly handoffs?: SessionHandoffStore;
+  /**
+   * The display manager, used ONLY by `/attach` to resolve and re-verify a
+   * connection's loopback CDP endpoint.
+   *
+   * Optional so the viewer/verify/collect routes remain constructible without a
+   * display stack in tests; when it is absent `/attach` answers 501 rather than
+   * inventing an endpoint.
+   */
+  readonly displays?: RemoteBrowserDisplayController;
   /** The Phase 0 credential seam. The only source of the VNC password. */
   readonly credentials: Pick<BrowserControlService, "viewCredential">;
   readonly auth: BrowserControlAuthenticator;
@@ -83,9 +93,9 @@ export interface BrowserControlServerDeps {
   readonly logger?: BrowserControlLogger;
   /** Max accepted request body. Small: the only body is a connection id. */
   readonly maxBodyBytes?: number;
-  /**
-   * Ceiling on one /collect request. Defaults to 120s; overridable only by the
-   * composition root (tests), never by a client.
+/**
+   * Ceiling on one /collect request. Defaults to 120s; overridable only by
+   * the composition root (tests), never by a client.
    */
   readonly collectTimeoutMs?: number;
 }
@@ -181,6 +191,43 @@ export class BrowserControlHttpServer {
    * collection cannot wedge a connection permanently.
    */
   private readonly activeCollections = new Set<string>();
+
+  /**
+   * The recorder installed by `setActivityRecorder`, so the routes can report
+   * genuine use without holding a reference to the reaper at construction.
+   */
+  private onActivity: ((connectionId: string) => void) | undefined;
+
+  /**
+   * Connections with a collection in flight right now.
+   *
+   * Read-only, for the idle reaper — which must not close a browser a
+   * collection is using. Exposed as an accessor rather than by handing the set
+   * out, so the reaper cannot mutate it or keep a reference that could outlive
+   * this server.
+   *
+   * Scope is exactly this set's own semantics: the claim is released when the
+   * /collect REQUEST ends, which for the timeout path can be while the inner
+   * collection still runs. Absence therefore does not prove the browser is
+   * quiescent — which is why /attach, the route production collection actually
+   * uses, also records activity.
+   */
+  hasActiveCollection(connectionId: string): boolean {
+    return this.activeCollections.has(connectionId);
+  }
+
+  /**
+   * Install the activity recorder after construction.
+   *
+   * A setter rather than a constructor argument because the reaper is built
+   * after this server (it needs this server for collection state), and a
+   * self-referencing dependency is clearer resolved here than threaded through
+   * the composition root as a cycle. Set once at startup; every later call
+   * simply replaces the recorder.
+   */
+  setActivityRecorder(record: ((connectionId: string) => void) | undefined): void {
+    this.onActivity = record;
+  }
 
   constructor(deps: BrowserControlServerDeps) {
     this.deps = deps;
@@ -292,6 +339,9 @@ export class BrowserControlHttpServer {
     if (path === BROWSER_CONTROL_ROUTES.collect) {
       return this.handleCollect(request, response, url);
     }
+    if (path === BROWSER_CONTROL_ROUTES.attach) {
+      return this.handleAttach(request, response, url);
+    }
     return sendJson(response, 404, { error: { code: ERROR_CODES.notFound } });
   }
 
@@ -336,6 +386,11 @@ export class BrowserControlHttpServer {
     if (session.status !== "ready") {
       return sendJson(response, 409, { error: { code: ERROR_CODES.invalidState } });
     }
+
+    // Opening the browser IS activity. Recorded only after the session is known
+    // ready, so a failed prepare never postpones a reap of a session that was
+    // already idle.
+    this.onActivity?.(connectionId);
 
     // Credential and viewer grant are read only AFTER the session is ready, so
     // a failed launch never returns a credential for a display that is not
@@ -454,6 +509,11 @@ export class BrowserControlHttpServer {
     // An unverified session is a normal, expected outcome, not a transport
     // error: 200 with verified:false. The Dashboard renders that as "not signed
     // in yet" and leaves the browser completely alone.
+    //
+    // Verifying means an operator or a server-side check is actively using this
+    // browser, so it counts as activity for the idle reaper. A failed verify
+    // does not: the attempt that threw never reached the browser.
+    this.onActivity?.(connectionId);
     this.logger.info("browser control verified connection", {
       verified: result.verified,
       pagesInspected: result.pagesInspected,
@@ -496,6 +556,117 @@ export class BrowserControlHttpServer {
    * throws messages containing a Meta connection id, and those must not cross
    * this boundary any more than a password would. The message is logged
    * server-side instead, where an operator can act on it.
+   */
+  /**
+   * Hand an authorized caller the loopback CDP endpoint of an ALREADY OPEN
+   * human browser.
+   *
+   * This route is deliberately the SMALLEST possible capability: the body is a
+   * single `connectionId`, and the response is that id plus a loopback host and
+   * port. Browser Control therefore learns nothing about ad accounts,
+   * campaigns, metrics or dates — the collection itself happens in the caller's
+   * process, on a page the caller opens and closes, in a context it borrows.
+   *
+   * WHY THE GRANT IS THE ONLY KEY
+   *
+   * Chromium's DevTools endpoint performs NO authentication of any kind, so the
+   * port is effectively a bearer capability. Four things keep that contained,
+   * and all four matter:
+   *
+   *   1. The grant's subject must equal the body's connectionId, or 403. This is
+   *      checked BEFORE the endpoint is computed, so a caller can never obtain
+   *      another connection's port by naming it.
+   *   2. The session must be READY, so a port is never handed out for a browser
+   *      that does not exist.
+   *   3. The display manager re-verifies the listener is loopback-only at the
+   *      moment of disclosure, so a Chromium that bound a routable address is
+   *      refused rather than published.
+   *   4. The port never appears in a log line and never reaches the Dashboard —
+   *      there is no Dashboard caller of this route, and adding one would defeat
+   *      the purpose.
+   *
+   * Errors use fixed codes only. Nothing here echoes an internal message, a
+   * profile path or a port.
+   */
+  private async handleAttach(
+    request: IncomingMessage,
+    response: ServerResponse,
+    url: URL
+  ): Promise<void> {
+    if (request.method !== "POST") {
+      return sendJson(response, 405, { error: { code: ERROR_CODES.methodNotAllowed } });
+    }
+    if (url.search !== "") {
+      return sendJson(response, 400, { error: { code: ERROR_CODES.malformedRequest } });
+    }
+
+    const authorized = await this.authenticate(request, response);
+    if (!authorized) return;
+
+    const body = await this.readJsonBody(request, response);
+    if (!body) return;
+    // Exactly one field. A body carrying anything else is a client that has
+    // misunderstood the contract, and is refused rather than partially honoured.
+    const connectionId = extractAttachBody(body);
+    if (!connectionId) {
+      return sendJson(response, 400, { error: { code: ERROR_CODES.malformedRequest } });
+    }
+    if (connectionId !== authorized) {
+      this.logger.warn("browser control attach subject mismatch");
+      return sendJson(response, 403, { error: { code: ERROR_CODES.forbidden } });
+    }
+
+    // READY, not merely present: a port for a browser that is still launching
+    // would hand the caller an endpoint that refuses connections.
+    if (this.deps.runtime.getStatus(connectionId) !== "ready") {
+      return sendJson(response, 409, { error: { code: ERROR_CODES.sessionNotReady } });
+    }
+
+    const displays = this.deps.displays;
+    if (!displays) {
+      return sendJson(response, 501, { error: { code: ERROR_CODES.internal } });
+    }
+
+    let endpoint: { host: "127.0.0.1"; port: number };
+    try {
+      // Re-verify the binding at disclosure time. This is the gate that makes an
+      // unauthenticated endpoint safe to hand over: if Chromium is not on
+      // loopback, there is no endpoint to give, and refusing here is what stops
+      // a signed-in Meta session from being reachable off-host.
+      await displays.assertCdpEndpointLoopback(connectionId);
+      endpoint = displays.getCdpEndpoint(connectionId);
+    } catch {
+      // Reason code only — never the underlying message, which can name ports
+      // and profile paths.
+      this.logger.warn("browser control attach refused", { reason: "cdp_unavailable" });
+      return sendJson(response, 409, { error: { code: ERROR_CODES.sessionNotReady } });
+    }
+
+    // Deliberately NOT logged: the port is a capability reference.
+    //
+    // An attach means a collector is about to drive this browser over CDP, so
+    // it is activity — and it is the ONLY production signal that the Collector
+    // is using a session, since the Collector never calls `/prepare`.
+    this.onActivity?.(connectionId);
+    this.logger.info("browser control attach granted");
+    return sendJson(response, 200, { connectionId, endpoint });
+  }
+
+  /**
+   * @deprecated Temporary rollback infrastructure only.
+   *
+   * This route executes the collection INSIDE the Browser Control process and
+   * returns raw rows to a caller that is not wired to anything. That inverts the
+   * ownership model: Browser Control is a browser/session owner, and making it
+   * the scraping and data layer is what put Meta concepts (metaAdAccountId),
+   * CSV handling and the collection deadline inside a process whose job is to
+   * hold one authenticated browser. `/attach` replaces it: the Collector drives
+   * the browser itself and keeps parsing, orchestration and persistence in the
+   * process that owns them.
+   *
+   * Kept — untouched and unexpanded — until the CDP bridge has been validated
+   * end to end against a real campaign, so there is a way back. Delete it in the
+   * same change that deletes the retired Collector browser lifecycle.
    */
   private async handleCollect(
     request: IncomingMessage,
@@ -764,6 +935,18 @@ interface CollectBody {
  * `act=` parameter of a server-built Ads Manager URL, so the narrowest pattern
  * that still admits every real Meta account id is also the safest one.
  */
+/**
+ * The entire `/attach` request body: one connection id and nothing else.
+ *
+ * Strictly one key, so a caller cannot smuggle a host, port, display, profile
+ * directory or ad-account id past a check that only inspects `connectionId`.
+ */
+function extractAttachBody(body: Record<string, unknown>): string | null {
+  const keys = Object.keys(body);
+  if (keys.length !== 1 || !keys.includes("connectionId")) return null;
+  return extractConnectionId({ connectionId: body.connectionId });
+}
+
 function extractCollectBody(body: Record<string, unknown>): CollectBody | null {
   const keys = Object.keys(body);
   if (

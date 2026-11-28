@@ -50,6 +50,24 @@ function formatByType(
 }
 
 /**
+ * Formats a period-over-period delta as a percentage.
+ *
+ * Delegates to the SAME `percentage` branch `formatKpiValue` uses for a
+ * percentage KPI, so a trend chip and a percentage KPI value can never
+ * disagree on digits, grouping or the percent sign. Before Phase 6 this was
+ * rendered as a raw `{delta}%`, which emitted Latin digits and an ASCII sign
+ * inside an otherwise Persian-digit card.
+ *
+ * The caller keeps its own 1-decimal rounding; this only localizes.
+ */
+export function formatTrendDelta(
+  value: number,
+  lang: AppLanguage = "fa"
+): string {
+  return formatByType("percentage", value, localeForLanguage(lang));
+}
+
+/**
  * Formats a KPI value for display using the format declared in the
  * shared KPI catalog, localized to the dashboard language (fa → Persian
  * digits/currency, en → Latin). Unknown keys fall back to a plain

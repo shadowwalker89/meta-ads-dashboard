@@ -55,6 +55,8 @@ function harness() {
       start: async () => undefined,
       getEnvironment: () => ({ DISPLAY: ":99", XAUTHORITY: "/dev/null" }),
       getWebSocketEndpoint: (connectionId) => ({ host: "127.0.0.1", port: 7000, path: connectionId }),
+      getCdpEndpoint: (connectionId) => ({ host: "127.0.0.1", port: 7200, path: connectionId }),
+      assertCdpEndpointLoopback: async () => undefined,
       getViewCredentials: (connectionId) => ({ vncPassword: `test-only-${connectionId}` }),
       close: async () => undefined,
       closeAll: async () => undefined,
@@ -62,7 +64,25 @@ function harness() {
     ensureDirectory: () => undefined,
   });
 
-  return { manager, collector: new PlaywrightCollector(manager), launched, visitedUrls, closedPages };
+  // This suite exists to exercise the LEGACY Collector-owned profile — the only
+  // path that launches a browser itself — so it opts in EXPLICITLY.
+  //
+  // The opt-in is deliberate and required: the Collector no longer infers the
+  // legacy path from absent configuration, because in production that inference
+  // would launch a second, differently-signed-in browser. Anything wanting that
+  // path must now say so. The production Browser Control path is covered by
+  // collector-browser-bridge.test.ts, and the fail-closed policy by
+  // collector-browser-source.test.ts.
+  return {
+    manager,
+    collector: new PlaywrightCollector({
+      sessionManager: manager,
+      allowLegacyBrowser: true,
+    }),
+    launched,
+    visitedUrls,
+    closedPages,
+  };
 }
 
 function adAccount(overrides: Partial<AdAccount> = {}): AdAccount {

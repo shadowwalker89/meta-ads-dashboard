@@ -11,6 +11,7 @@ import {
   listPostgresMigrationFiles,
   runPostgresMigrations,
 } from "../src/migrations-pg/migrate-pg.js";
+import { bigIntColumn } from "../src/repositories/pg-row-convert.js";
 
 // ---------------------------------------------------------------------------
 // Unit-level checks — always run, never touch a database.
@@ -41,6 +42,7 @@ test("pg migrations: discovery is deterministic (*.sql, filename order)", () => 
     "005_add_meta_connections_pg.sql",
     "006_meta_connection_provisioning_pg.sql",
     "007_add_meta_connection_reporting_pg.sql",
+    "008_add_meta_connection_browser_intent_pg.sql",
   ]);
 });
 
@@ -73,7 +75,11 @@ test("pg baseline: defines every current table with approved PG types", () => {
     join(process.cwd(), "src", "migrations-pg", "007_add_meta_connection_reporting_pg.sql"),
     "utf-8"
   );
-  const combinedSql = sql001 + "\n" + sql002 + "\n" + sql003 + "\n" + sql004 + "\n" + sql005 + "\n" + sql006 + "\n" + sql007;
+  const sql008 = readFileSync(
+    join(process.cwd(), "src", "migrations-pg", "008_add_meta_connection_browser_intent_pg.sql"),
+    "utf-8"
+  );
+  const combinedSql = sql001 + "\n" + sql002 + "\n" + sql003 + "\n" + sql004 + "\n" + sql005 + "\n" + sql006 + "\n" + sql007 + "\n" + sql008;
 
   for (const table of EXPECTED_TABLES) {
     assert.match(combinedSql, new RegExp(`CREATE TABLE ${table} \\(`));
@@ -123,6 +129,7 @@ async function resetAndMigrate(): Promise<PostgresDatabase> {
     "005_add_meta_connections_pg.sql",
     "006_meta_connection_provisioning_pg.sql",
     "007_add_meta_connection_reporting_pg.sql",
+    "008_add_meta_connection_browser_intent_pg.sql",
   ]);
   assert.deepEqual(result.skipped, []);
   return db;
@@ -145,6 +152,7 @@ test(
         "005_add_meta_connections_pg.sql",
         "006_meta_connection_provisioning_pg.sql",
         "007_add_meta_connection_reporting_pg.sql",
+        "008_add_meta_connection_browser_intent_pg.sql",
       ]);
 
       for (const table of [...EXPECTED_TABLES, "_migrations"]) {
@@ -179,6 +187,7 @@ test(
         "005_add_meta_connections_pg.sql",
         "006_meta_connection_provisioning_pg.sql",
         "007_add_meta_connection_reporting_pg.sql",
+        "008_add_meta_connection_browser_intent_pg.sql",
       ]);
 
       const after = await db.query<{ name: string }>(
@@ -374,6 +383,81 @@ test(
 );
 
 test(
+  "pg migrations: browser intent is NOT NULL, fail-closed, and BIGINT with a nonnegative floor",
+  pgTestOptions,
+  async () => {
+    const db = await resetAndMigrate();
+    try {
+      const columns = await db.query<{
+        column_name: string;
+        data_type: string;
+        is_nullable: string;
+        column_default: string | null;
+      }>(
+        `SELECT column_name, data_type, is_nullable, column_default
+         FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'meta_connections'
+           AND column_name IN ('browser_intent', 'browser_generation')`
+      );
+      const intent = columns.find((c) => c.column_name === "browser_intent");
+      const generation = columns.find((c) => c.column_name === "browser_generation");
+
+      assert.ok(intent, "browser_intent must exist after 008");
+      assert.equal(intent.is_nullable, "NO", "browser_intent must be NOT NULL");
+      assert.match(
+        intent.column_default ?? "",
+        /never_opened/,
+        "browser_intent must default to never_opened (fail-closed)"
+      );
+      assert.ok(generation, "browser_generation must exist after 008");
+      assert.equal(generation.is_nullable, "NO", "browser_generation must be NOT NULL");
+      // BIGINT, not INTEGER: this is the deliberate provider difference from
+      // SQLite, and node-postgres therefore returns it as a STRING, which is why
+      // the repository converts it via bigIntColumn().
+      assert.equal(generation.data_type, "bigint", "browser_generation must be BIGINT");
+      assert.match(
+        generation.column_default ?? "",
+        /0/,
+        "browser_generation must default to 0"
+      );
+
+      // A row inserted without naming either column reads back fail-closed —
+      // and the generation arrives as the string node-postgres produces for
+      // int8, which is exactly the wire shape the repository must handle.
+      const id = "00000000-0000-4000-8000-000000000008";
+      await db.execute(
+        `INSERT INTO meta_connections (id, name, status, provisioning_state, profile_id, created_at, updated_at)
+         VALUES ($1, 'Default browser intent', 'unverified', 'draft', $2, now(), now())`,
+        [id, "00000000-0000-4000-8000-0000000000f8"]
+      );
+      const row = await db.queryOne<{ browser_intent: string; browser_generation: unknown }>(
+        "SELECT browser_intent, browser_generation FROM meta_connections WHERE id = $1",
+        [id]
+      );
+      assert.equal(row?.browser_intent, "never_opened", "a new connection must be never_opened");
+      assert.equal(
+        bigIntColumn(row?.browser_generation, "browser_generation"),
+        0,
+        "a new connection must start at generation 0 without an explicit write"
+      );
+
+      // Both CHECKs are real constraints, not documentation.
+      await assert.rejects(
+        () =>
+          db.execute("UPDATE meta_connections SET browser_intent = 'nonsense' WHERE id = $1", [id]),
+        /browser_intent/
+      );
+      await assert.rejects(
+        () => db.execute("UPDATE meta_connections SET browser_generation = -1 WHERE id = $1", [id]),
+        /browser_generation/
+      );
+    } finally {
+      await db.close();
+    }
+  }
+);
+
+test(
   "pg migrations: a failing migration rolls back and is NOT recorded",
   pgTestOptions,
   async () => {
@@ -407,6 +491,7 @@ test(
           "005_add_meta_connections_pg.sql",
           "006_meta_connection_provisioning_pg.sql",
           "007_add_meta_connection_reporting_pg.sql",
+          "008_add_meta_connection_browser_intent_pg.sql",
         ]);
         // ...and its partial work must be rolled back (no junk table).
         const junk = await db.queryOne<{ reg: string | null }>(

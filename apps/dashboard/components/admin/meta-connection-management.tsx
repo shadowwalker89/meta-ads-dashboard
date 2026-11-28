@@ -73,6 +73,80 @@ function reportingBadgeTone(enabled: boolean): string {
     : "bg-muted text-muted-foreground";
 }
 
+/**
+ * What the UI last observed about a connection's browser.
+ *
+ * A THIRD, independent piece of state — like Campaign Reporting above, and for
+ * the same reason: it answers a different question from connection readiness.
+ * Readiness is durable and DB-backed ("was this profile verified"); this is
+ * ephemeral and lives only in this component ("what did the last Open/Close
+ * button on this page actually do").
+ *
+ * It is deliberately NEVER derived from `status`, `provisioningState`,
+ * `lastVerifiedAt`, `browserIntent` or `browserGeneration`. `browserIntent` in
+ * particular records what an operator ASKED for, not what is running, so it
+ * would report "Closed" for a browser that had crashed. Nothing here reads it.
+ *
+ * `unknown` is the honest initial value: this screen has asked Browser Control
+ * nothing, so it has no opinion. Inferring one from the DB would be a lie.
+ */
+export type BrowserUiState = "unknown" | "open" | "closed";
+
+/**
+ * Folds one browser action's outcome into the state shown to the operator.
+ *
+ * A FAILED action returns `previous` unchanged. The browser was neither opened
+ * nor closed, so what the operator was last shown is still the most truthful
+ * thing available — and an error must never imply a transition that did not
+ * happen.
+ *
+ * Pure, so the "failure changes nothing" rule is testable without a DOM.
+ */
+export function browserUiStateAfter(
+  previous: BrowserUiState,
+  outcome: "opened" | "closed" | "failed"
+): BrowserUiState {
+  if (outcome === "failed") return previous;
+  return outcome === "opened" ? "open" : "closed";
+}
+
+/**
+ * The state recorded for one connection. A connection the operator has not
+ * acted on in this session reads `unknown`.
+ */
+export function browserUiStateOf(
+  states: Readonly<Record<string, BrowserUiState>>,
+  connectionId: string
+): BrowserUiState {
+  return states[connectionId] ?? "unknown";
+}
+
+/**
+ * Browser runtime tone.
+ *
+ * Deliberately NOT derived from the verification badge, for the same reason
+ * `reportingBadgeTone` is not: `open`/`closed` says nothing about whether the
+ * connection is verified. `closed` uses the muted neutral tone rather than a
+ * warning colour precisely so a verified connection with a closed browser does
+ * not read as broken — closing the browser is a normal, reversible operator
+ * action, not a fault.
+ */
+function browserUiStateTone(state: BrowserUiState): string {
+  if (state === "open") return "bg-emerald-500/15 text-emerald-600";
+  if (state === "closed") return "bg-muted text-muted-foreground";
+  return "bg-muted/60 text-muted-foreground";
+}
+
+/** Short badge text for one browser state. */
+export function browserUiStateLabel(
+  state: BrowserUiState,
+  t: DashboardStrings
+): string {
+  if (state === "open") return t.metaConnectionsBrowserOpen;
+  if (state === "closed") return t.metaConnectionsBrowserClosed;
+  return t.metaConnectionsBrowserUnknown;
+}
+
 export function MetaConnectionManagement({
   connections,
   unassignedAdAccounts,
@@ -106,7 +180,33 @@ export function MetaConnectionManagement({
    * card's controls.
    */
   const [reportingBusyId, setReportingBusyId] = useState<string | null>(null);
+  /**
+   * Per-connection browser runtime, as observed through this screen's own
+   * Open/Close actions. Keyed by id like `reportingBusyId` so one card's
+   * pending request never overwrites another card's state.
+   *
+   * Intentionally component-local and never persisted: it records what the
+   * operator last did HERE, not an authoritative fact about a browser that
+   * lives in another process. A reload resets it to `unknown`, which is the
+   * correct answer for "this screen has not asked yet".
+   */
+  const [browserStates, setBrowserStates] = useState<
+    Record<string, BrowserUiState>
+  >({});
   const editing = connections.find((connection) => connection.id === editingId);
+
+  /** Fold one browser action's outcome into the local runtime state. */
+  function recordBrowserOutcome(
+    connectionId: string,
+    outcome: "opened" | "closed" | "failed"
+  ) {
+    setBrowserStates((current) => {
+      const previous = browserUiStateOf(current, connectionId);
+      const next = browserUiStateAfter(previous, outcome);
+      if (next === previous) return current;
+      return { ...current, [connectionId]: next };
+    });
+  }
 
   async function saveName() {
     setBusy(true);
@@ -200,8 +300,14 @@ export function MetaConnectionManagement({
     const result = await openMetaConnectionBrowser(connection.id);
     setViewerBusyId(null);
     if (result.ok) {
+      // The action reported the browser is open. Recorded here, in the UI only
+      // — readiness is untouched, because a browser being open says nothing
+      // about whether this connection is verified.
+      recordBrowserOutcome(connection.id, "opened");
       setViewer(result.value);
     } else {
+      // No state change: nothing was opened, so the last shown state stands.
+      recordBrowserOutcome(connection.id, "failed");
       setFeedback(result.error || t.browserViewerUnavailable);
     }
   }
@@ -234,7 +340,14 @@ export function MetaConnectionManagement({
       setViewer((current) =>
         current?.metaConnectionId === connection.id ? null : current
       );
+      // The browser really is closed now, so the runtime indicator may say so.
+      // Readiness is deliberately left alone: a verified connection stays
+      // verified with a closed browser, and must keep collecting.
+      recordBrowserOutcome(connection.id, "closed");
       router.refresh();
+    } else {
+      // Nothing was closed, so the indicator must not claim it was.
+      recordBrowserOutcome(connection.id, "failed");
     }
   }
 
@@ -265,37 +378,37 @@ export function MetaConnectionManagement({
 
   return (
     <div className="flex flex-col gap-5">
-      <div className="flex items-center justify-between gap-3">
-        <p className="text-sm text-muted-foreground">{t.metaConnectionsSubtitle}</p>
+      <div className="flex items-center justify-between gap-(--s-3)">
+        <p className="text-t-1 text-muted-foreground">{t.metaConnectionsSubtitle}</p>
         <Button onClick={() => { setName(""); setIdentityLabel(""); setCreating(true); setEditingId(null); }}>
           {t.metaConnectionsCreate}
         </Button>
       </div>
 
       {(creating || editing) && (
-        <section className="flex flex-col gap-3 rounded-lg border bg-card p-4">
+        <section className="flex flex-col gap-(--s-3) rounded-lg border bg-card p-(--s-4)">
           <h2 className="font-semibold">{creating ? t.metaConnectionsCreateTitle : t.metaConnectionsEdit}</h2>
-          <label className="flex flex-col gap-1 text-sm">
+          <label className="flex flex-col gap-(--s-1) text-t-1">
             {t.metaConnectionsName}
             <input
               value={name}
               maxLength={100}
               onChange={(event) => setName(event.target.value)}
               placeholder={t.metaConnectionsNamePlaceholder}
-              className="h-9 rounded-md border border-border bg-background px-3"
+              className="h-9 rounded-md border border-border bg-background px-(--s-3)"
             />
           </label>
-          <label className="flex flex-col gap-1 text-sm">
+          <label className="flex flex-col gap-(--s-1) text-t-1">
             {t.metaConnectionsIdentity}
             <input
               value={identityLabel}
               maxLength={254}
               onChange={(event) => setIdentityLabel(event.target.value)}
               placeholder={t.metaConnectionsIdentityPlaceholder}
-              className="h-9 rounded-md border border-border bg-background px-3"
+              className="h-9 rounded-md border border-border bg-background px-(--s-3)"
             />
           </label>
-          <div className="flex gap-2">
+          <div className="flex gap-(--s-2)">
             <Button disabled={busy} onClick={saveName}>{t.metaConnectionsSave}</Button>
             <Button variant="outline" disabled={busy} onClick={() => { setCreating(false); setEditingId(null); }}>
               {t.metaConnectionsCancel}
@@ -304,32 +417,64 @@ export function MetaConnectionManagement({
         </section>
       )}
 
-      {feedback && <p role="status" className="text-sm text-muted-foreground">{feedback}</p>}
+      {feedback && <p role="status" className="text-t-1 text-muted-foreground">{feedback}</p>}
 
       {connections.length === 0 ? (
-        <div className="flex h-40 items-center justify-center rounded-lg border border-dashed bg-muted/40 text-sm text-muted-foreground">
+        <div className="flex h-40 items-center justify-center rounded-lg border border-dashed bg-muted/40 text-t-1 text-muted-foreground">
           {t.metaConnectionsEmpty}
         </div>
       ) : (
-        <div className="grid gap-4 lg:grid-cols-2">
+        <div className="grid gap-(--s-4) lg:grid-cols-2">
           {connections.map((connection) => (
-            <article key={connection.id} className="flex flex-col gap-4 rounded-lg border bg-card p-4">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex min-w-0 flex-col gap-1">
+            <article key={connection.id} className="flex flex-col gap-(--s-4) rounded-lg border bg-card p-(--s-4)">
+              <div className="flex items-start justify-between gap-(--s-3)">
+                <div className="flex min-w-0 flex-col gap-(--s-1)">
                   <h2 className="font-semibold">{connection.name}</h2>
-                  {connection.identityLabel && <span className="text-sm text-muted-foreground">{connection.identityLabel}</span>}
-                  <span className="text-xs text-muted-foreground" dir="ltr">{connection.profileId}</span>
+                  {connection.identityLabel && <span className="text-t-1 text-muted-foreground">{connection.identityLabel}</span>}
+                  <span className="text-t-2 text-muted-foreground" dir="ltr">{connection.profileId}</span>
                 </div>
-                <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${badgeTone(connection)}`}>
+                <span className={`shrink-0 rounded-full px-(--s-2) py-(--s-05) text-t-2 font-medium ${badgeTone(connection)}`}>
                   {badgeLabel(connection, t)}
                 </span>
               </div>
-              <p className="text-sm text-muted-foreground">
+              <p className="text-t-1 text-muted-foreground">
                 {t.metaConnectionsLastVerified}: {connection.lastVerifiedAt ? formatDateTime(lang, connection.lastVerifiedAt) : t.metaConnectionsNeverVerified}
               </p>
               {connection.status === "unverified" && !isConnectionVerified(connection) && (
-                <p className="text-xs text-muted-foreground">{t.metaConnectionsVerifyingHint}</p>
+                <p className="text-t-2 text-muted-foreground">{t.metaConnectionsVerifyingHint}</p>
               )}
+              {/*
+                Browser runtime — a THIRD, independent indicator.
+
+                Rendered as its own labelled section for the same reason Campaign
+                Reporting is, and placed before it so the operator reads top to
+                bottom: connection state, verification, browser, collection
+                intent. The labels, not the colours, tell them apart.
+
+                It reports only what the Open/Close buttons on THIS page last
+                did. It is not an authoritative claim that a browser process is
+                running: this screen asks Browser Control nothing, so `unknown`
+                is the honest starting value and stays correct across a reload.
+
+                It never feeds readiness in either direction. A verified
+                connection stays verified with a closed browser, and a closed
+                browser never blocks Campaign Reporting.
+              */}
+              <section
+                className="flex flex-col gap-(--s-2) rounded-md border bg-muted/30 p-(--s-3)"
+                data-testid={`meta-connection-browser-${connection.id}`}
+              >
+                <div className="flex items-center justify-between gap-(--s-2)">
+                  <h3 className="text-t-1 font-medium">{t.metaConnectionsBrowserTitle}</h3>
+                  <span
+                    className={`shrink-0 rounded-full px-(--s-2) py-(--s-05) text-t-2 font-medium ${browserUiStateTone(browserUiStateOf(browserStates, connection.id))}`}
+                    data-testid="meta-connection-browser-badge"
+                  >
+                    {browserUiStateLabel(browserUiStateOf(browserStates, connection.id), t)}
+                  </span>
+                </div>
+                <p className="text-t-2 text-muted-foreground">{t.metaConnectionsBrowserHint}</p>
+              </section>
               {/*
                 Campaign Reporting — a THIRD, independent indicator.
 
@@ -344,13 +489,13 @@ export function MetaConnectionManagement({
                 while a connection is down and have it honoured later.
               */}
               <section
-                className="flex flex-col gap-2 rounded-md border bg-muted/30 p-3"
+                className="flex flex-col gap-(--s-2) rounded-md border bg-muted/30 p-(--s-3)"
                 data-testid={`meta-connection-reporting-${connection.id}`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-sm font-medium">{t.metaConnectionsReportingTitle}</h3>
+                <div className="flex items-center justify-between gap-(--s-2)">
+                  <h3 className="text-t-1 font-medium">{t.metaConnectionsReportingTitle}</h3>
                   <span
-                    className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-medium ${reportingBadgeTone(connection.campaignReportingEnabled)}`}
+                    className={`shrink-0 rounded-full px-(--s-2) py-(--s-05) text-t-2 font-medium ${reportingBadgeTone(connection.campaignReportingEnabled)}`}
                     data-testid="meta-connection-reporting-badge"
                   >
                     {connection.campaignReportingEnabled
@@ -358,7 +503,7 @@ export function MetaConnectionManagement({
                       : t.metaConnectionsReportingStopped}
                   </span>
                 </div>
-                <p className="text-xs text-muted-foreground">{t.metaConnectionsReportingHint}</p>
+                <p className="text-t-2 text-muted-foreground">{t.metaConnectionsReportingHint}</p>
                 <Button
                   variant="outline"
                   size="sm"
@@ -371,14 +516,14 @@ export function MetaConnectionManagement({
                     : t.metaConnectionsReportingStart}
                 </Button>
               </section>
-              <section className="flex flex-col gap-2">
-                <h3 className="text-sm font-medium">
+              <section className="flex flex-col gap-(--s-2)">
+                <h3 className="text-t-1 font-medium">
                   {t.metaConnectionsAdAccounts} ({formatNumber(lang, connection.adAccounts.length)})
                 </h3>
                 {connection.adAccounts.length > 0 ? (
-                  <ul className="flex flex-col gap-2">
+                  <ul className="flex flex-col gap-(--s-2)">
                     {connection.adAccounts.map((account) => (
-                      <li key={account.id} className="flex items-center justify-between gap-2 rounded-md bg-muted/40 px-3 py-2 text-sm">
+                      <li key={account.id} className="flex items-center justify-between gap-(--s-2) rounded-md bg-muted/40 px-(--s-3) py-(--s-2) text-t-1">
                         <span>{account.name}{account.metaAdAccountId ? ` · ${account.metaAdAccountId}` : ""}</span>
                         {connection.status === "unverified" && (
                           <Button variant="outline" size="sm" disabled={busy} onClick={() => changeAccount(connection.id, account.id, "unlink")}>
@@ -388,10 +533,10 @@ export function MetaConnectionManagement({
                       </li>
                     ))}
                   </ul>
-                ) : <p className="text-sm text-muted-foreground">—</p>}
+                ) : <p className="text-t-1 text-muted-foreground">—</p>}
                 {connection.status === "unverified" && unassignedAdAccounts.length > 0 && (
-                  <div className="flex gap-2">
-                    <select id={`meta-account-${connection.id}`} className="h-9 min-w-0 flex-1 rounded-md border border-border bg-background px-3 text-sm">
+                  <div className="flex gap-(--s-2)">
+                    <select id={`meta-account-${connection.id}`} className="h-9 min-w-0 flex-1 rounded-md border border-border bg-background px-(--s-3) text-t-1">
                       {unassignedAdAccounts.map((account) => (
                         <option key={account.id} value={account.id}>
                           {account.name}{account.metaAdAccountId ? ` · ${account.metaAdAccountId}` : ""}
@@ -407,10 +552,10 @@ export function MetaConnectionManagement({
                   </div>
                 )}
                 {connection.status === "unverified" && unassignedAdAccounts.length === 0 && connection.adAccounts.length === 0 && (
-                  <p className="text-sm text-muted-foreground">{t.metaConnectionsNoUnassignedAccounts}</p>
+                  <p className="text-t-1 text-muted-foreground">{t.metaConnectionsNoUnassignedAccounts}</p>
                 )}
               </section>
-              <div className="mt-auto flex flex-wrap gap-2">
+              <div className="mt-auto flex flex-wrap gap-(--s-2)">
                 {/*
                   A disconnected connection has no usable Meta session, and the
                   server refuses to open a browser for one
@@ -505,7 +650,7 @@ export function MetaConnectionManagement({
             <SheetDescription>{t.browserViewerFocusHint}</SheetDescription>
           </SheetHeader>
           {viewer && (
-            <div className="flex min-h-0 flex-1 flex-col px-4 pb-4">
+            <div className="flex min-h-0 flex-1 flex-col px-(--s-4) pb-(--s-4)">
               <MetaConnectionBrowserViewer ticket={viewer} onClose={closeViewer} />
             </div>
           )}

@@ -28,14 +28,14 @@ export async function updateSupabaseSession(
     }
   );
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user && request.nextUrl.pathname.startsWith("/dashboard")) {
-    const loginUrl = new URL("/login", request.url);
-    return NextResponse.redirect(loginUrl);
-  }
+  // The session refresh above is the only job of this middleware. An
+  // unauthenticated request is not redirected here: the Next.js middleware
+  // runtime requires an absolute URL for redirect responses, so a relative
+  // Location throws ("Invalid URL") and an absolute one built from
+  // request.url leaks the internal bind origin (localhost:3000). The
+  // dashboard App Router layout performs the redirect instead, and that
+  // relative redirect resolves against the public origin in the browser.
+  await supabase.auth.getUser();
 
   return response;
 }

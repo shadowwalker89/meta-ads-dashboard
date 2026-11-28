@@ -22,7 +22,7 @@ export function AdAccountManagement({
     max !== null && typeof max === "number" && data.adAccounts.length >= max;
 
   return (
-    <div className="flex flex-col gap-6">
+    <div className="flex flex-col gap-(--s-5)">
       <AdAccountList
         adAccounts={data.adAccounts}
         packageName={data.package?.name ?? null}

@@ -10,6 +10,7 @@ import { resolveBrowserControlConfig, type BrowserControlConfig } from "./browse
 import type { BrowserControlLogger } from "./browser-control-logging.js";
 import { ConnectionVerifier } from "./connection-verifier.js";
 import { SessionHandoffStore } from "./session-handoff.js";
+import { BrowserSessionIdleReaper } from "./browser-session-idle-reaper.js";
 
 /**
  * Browser Control process.
@@ -235,13 +236,42 @@ async function main(): Promise<void> {
     handoffs,
     auth,
     config,
+    // Only `/attach` uses this, to resolve and re-verify a connection's loopback
+    // CDP endpoint. It is deliberately not given to the viewer route, and no
+    // endpoint from it is ever returned to the Dashboard.
+    displays,
     logger: consoleLogger("browser-control"),
   });
+  // ONE reaper for the whole process, built here so it can close over the
+  // server it needs for collection state. Started after the listener is bound,
+  // stopped before the runtime is torn down.
+  //
+  // It closes idle sessions through the same `close` the authorized /close route
+  // uses, so it can never end a session — or reach the persistent browser
+  // profile — by some other route.
+  const reaper = new BrowserSessionIdleReaper({
+    host: {
+      readyConnectionIds: () => host.readyConnectionIds,
+      close: (connectionId) => host.close(connectionId),
+      // The transport's own claim set, read-only. The reaper keeps no second
+      // copy of collection state, because two copies would drift.
+      isCollectionActive: (connectionId) => server.hasActiveCollection(connectionId),
+    },
+    logger: consoleLogger("browser-control"),
+  });
+  server.setActivityRecorder((connectionId) => reaper.noteActivity(connectionId));
+
   // The viewer route shares the control listener: one port, one loopback bind.
-  const viewer = server.attachViewerRoute({ displays, auth, logger: consoleLogger("browser-control") });
+  const viewer = server.attachViewerRoute({
+    displays,
+    auth,
+    logger: consoleLogger("browser-control"),
+    onActivity: (connectionId) => reaper.noteActivity(connectionId),
+  });
 
   await runtime.start();
   const address = await server.listen();
+  reaper.start();
 
   // Safe to print: the bind address is loopback and the port number is not a
   // secret. No secret, grant or credential is ever logged by this process.
@@ -250,9 +280,15 @@ async function main(): Promise<void> {
       `routes: ${BROWSER_CONTROL_ROUTES.prepare}, ${BROWSER_CONTROL_ROUTES.close}, ` +
       `${BROWSER_CONTROL_ROUTES.status}, ${BROWSER_CONTROL_ROUTES.verify}, ` +
       `${BROWSER_CONTROL_ROUTES.collect}, ` +
+      `${BROWSER_CONTROL_ROUTES.attach}, ` +
       `${BROWSER_CONTROL_ROUTES.websocket}/:connectionId`
   );
 
+  // Stop the reaper BEFORE the runtime is torn down, so nothing can start
+  // closing a session while shutdown is closing them all anyway. It is safe
+  // here because `waitForShutdownSignal` closes the listener first, so no new
+  // session can arrive while the reaper is being stopped.
+  reaper.stop();
   await waitForShutdownSignal({ runtime, listener: server });
   // Captured sessions are credentials; none outlive the process that owns the
   // browser they came from.

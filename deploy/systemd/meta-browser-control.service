@@ -11,9 +11,19 @@ StartLimitIntervalSec=300
 StartLimitBurst=5
 
 [Service]
-Type=simple
+# Node runs the TypeScript entrypoint directly through the installed tsx
+# LOADER. Do NOT launch this via the `tsx` CLI (or via pnpm, which wraps it).
+# The CLI's preflight installs a hidden SIGTERM handler that exits the process
+# with 143 as soon as the application detaches its own SIGTERM listeners — and
+# this application detaches before its first await, by design. Under
+# KillMode=control-group the CLI relays a second SIGTERM to the child, so
+# graceful teardown is killed mid-flight before "[BrowserControl] stopped" can
+# be logged and before display resources are cleaned up. The loader alone has no
+# signal handling, and makes this Node process the unit's MainPID, so SIGTERM is
+# delivered exactly once, to the process that owns the listener.
+Type=exec
 WorkingDirectory=/home/collector/meta-ads-dashboard/apps/collector
-ExecStart=/usr/bin/pnpm start:browser-control
+ExecStart=/usr/bin/node --import tsx src/browser-control-process.ts
 
 Environment=NODE_ENV=production
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
@@ -44,12 +54,31 @@ RestartSec=5
 
 # SIGTERM is a first-class shutdown signal for this process: it closes the
 # listener, then closes every human browser session and its Xvfb, x11vnc,
-# websockify and Chromium children. The default `control-group` kill mode would
-# SIGTERM the whole cgroup directly, racing that cleanup; `mixed` signals only
-# the main process and escalates to SIGKILL for the cgroup only after
-# TimeoutStopSec, so the graceful path gets a real chance to finish.
+# websockify and Chromium children.
+#
+# `control-group` is required for that to happen at all, and this is not a
+# preference. `ExecStart` is pnpm, so the MainPID is the pnpm wrapper and the
+# Node process holding the SIGTERM handler is its grandchild. Under `mixed`,
+# SIGTERM therefore reached pnpm alone; pnpm exited within the same second, and
+# systemd then escalated to SIGKILL for the whole cgroup IMMEDIATELY (per
+# systemd.kill(5), the main process exiting is itself a trigger for the SIGKILL
+# phase under `mixed`, so TimeoutStopSec never bounded it). Measured across
+# every stop this unit has recorded: 0 SIGTERMs delivered, 190 SIGKILLs, and
+# the application's own `[BrowserControl] stopped` line never appeared once.
+# The graceful shutdown path had never actually run.
+#
+# `control-group` sends SIGTERM to every process in the cgroup, so the Node
+# listener receives it and runs the real teardown. Its children are SIGTERMed
+# at the same moment, in parallel with the app's own per-process teardown —
+# which is safe: `stopProcess` returns immediately for a process that has
+# already exited, and Playwright's `context.close()` failures are caught and
+# logged rather than thrown. TimeoutStopSec then still bounds the whole cgroup.
+#
+# Worst-case bounded teardown is ~16s of explicit waits (4 display processes x
+# 2s SIGTERM grace + 2s SIGKILL grace; the A1 cap of 2 sessions closes them in
+# parallel), against 45s allowed. B2/B3 hardening remains a separate task.
 KillSignal=SIGTERM
-KillMode=mixed
+KillMode=control-group
 TimeoutStopSec=45
 
 StandardOutput=journal

@@ -57,6 +57,22 @@ export class PgCampaignRepository implements CampaignRepository {
     return row ? toDomain(row) : null;
   }
 
+  async findByAdAccountAndMetaCampaignId(
+    adAccountId: string,
+    metaCampaignId: string
+  ): Promise<Campaign | null> {
+    // An empty or whitespace id must never reach the query: it would match a
+    // row whose meta_campaign_id is NULL/'' rather than finding nothing, which
+    // is precisely the false identity match this method exists to prevent.
+    if (metaCampaignId.trim() === "") return null;
+
+    const row = await this.db.queryOne<CampaignRow>(
+      "SELECT * FROM campaigns WHERE ad_account_id = $1 AND meta_campaign_id = $2 LIMIT 1",
+      [adAccountId, metaCampaignId]
+    );
+    return row ? toDomain(row) : null;
+  }
+
   async findByIds(ids: string[]): Promise<Campaign[]> {
     if (ids.length === 0) return [];
     const placeholders = ids.map((_, index) => `$${index + 1}`).join(", ");

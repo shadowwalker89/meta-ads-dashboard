@@ -2,6 +2,7 @@ import type { BrowserContext, Page } from "playwright";
 import type { RawCampaignMetrics } from "./raw-campaign-metrics.js";
 import { isSessionLoggedIn } from "./session-check.js";
 import { scrapeCampaignTable } from "./meta-ads-scraper.js";
+import { throwIfAborted } from "./abortable.js";
 
 /**
  * One ad account's browser collection operation, extracted from
@@ -29,6 +30,12 @@ import { scrapeCampaignTable } from "./meta-ads-scraper.js";
  * session state, and it does not close the context or anything the caller
  * already had open. It creates exactly one page, owns that page, and closes
  * that page.
+ *
+ * It also does not care WHERE the context came from, which is what makes it
+ * usable from both callers: the legacy Collector-owned persistent profile, and
+ * a CDP attachment to the human browser that Browser Control owns. The
+ * collection operation is identical either way; only the caller's choice of
+ * context differs.
  */
 
 /**
@@ -56,25 +63,47 @@ export interface AdAccountCollectionOptions {
   readonly buildReportUrl: (metaAdAccountId: string) => string;
   /** One budget, used for navigation, the login check and the CSV download. */
   readonly navigationTimeoutMs: number;
+  /**
+   * Optional cancellation.
+   *
+   * Threaded into the Playwright calls that accept a signal in Playwright
+   * 1.62 (`goto`, `locator.click`, `waitForEvent`) and into the one deliberate
+   * pause, which has no signal support and uses the abortable helper instead.
+   *
+   * Aborting makes this function reject. It does NOT close the context, and it
+   * must never be made to: the context is borrowed from a human's signed-in
+   * browser, and closing it would destroy their Meta session and every tab
+   * they have open. Cancellation is "stop working and release the page you
+   * made", nothing more — the `finally` below is the whole teardown.
+   */
+  readonly signal?: AbortSignal;
 }
 
 /**
  * Collect one ad account's campaign rows using the supplied context.
  *
  * Throws rather than returning an empty array when the session is not signed
- * in: `[]` would be indistinguishable from "this account genuinely has no
- * campaigns" and `CollectorJob` would be recorded as a success in which nothing
- * actually worked. Throwing lets the orchestrator's existing catch mark the job
- * failed with a message that says what really happened.
+ * in, and when the Quick Export itself could not be completed. `[]` is reserved
+ * for exactly one situation — Meta's "No data available." row — because `[]`
+ * means "this account genuinely has nothing to report" and is recorded as a
+ * successful collection with nothing stored. A broken export must not look
+ * like that, so it surfaces as a throw and the orchestrator's existing catch
+ * marks the job failed with a message that says what actually happened.
  *
  * The page is closed in `finally`, so it is released on success, on an
- * authentication failure, and on a navigation, download or close error alike.
+ * authentication failure, on an abort, and on a navigation, download or close
+ * error alike.
  */
 export async function collectAdAccountOnContext(
   context: BrowserContext,
   adAccount: AdAccountCollectionTarget,
   options: AdAccountCollectionOptions
 ): Promise<RawCampaignMetrics[]> {
+  // A signal that already fired must be visible here, not only inside the
+  // Playwright calls: an abort that arrives between scheduling and the first
+  // await would otherwise start a browser page for work nobody is waiting for.
+  throwIfAborted(options.signal);
+
   const targetUrl = options.buildReportUrl(adAccount.metaAdAccountId);
 
   let page: Page | null = null;
@@ -87,6 +116,7 @@ export async function collectAdAccountOnContext(
     await page.goto(targetUrl, {
       waitUntil: "domcontentloaded",
       timeout: options.navigationTimeoutMs,
+      signal: options.signal,
     });
 
     const loggedIn = await isSessionLoggedIn(page, options.navigationTimeoutMs);
@@ -100,10 +130,16 @@ export async function collectAdAccountOnContext(
       );
     }
 
-    const rows = await scrapeCampaignTable(page, options.navigationTimeoutMs);
+    const rows = await scrapeCampaignTable(
+      page,
+      options.navigationTimeoutMs,
+      options.signal
+    );
     console.log(`[Collector] campaign rows found: ${rows.length}`);
     return rows;
   } finally {
+    // The ONLY teardown this operation performs. It closes the page it created
+    // and nothing else — not the context, not any page the human already had.
     if (page) {
       await page.close();
     }

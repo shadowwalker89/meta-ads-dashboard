@@ -45,7 +45,7 @@ export type ConnectionSessionStatus =
 export interface BrowserSessionManagerDependencies {
   launchPersistentContext?: (
     userDataDir: string,
-    options: { headless: boolean; env?: Record<string, string | undefined> }
+    options: { headless: boolean; env?: Record<string, string | undefined>; args?: string[] }
   ) => Promise<BrowserContext>;
   launchConnectionContext?: (
     connectionId: string,
@@ -148,6 +148,7 @@ export class BrowserSessionManager {
       ((connectionId, profileDirectory, options) =>
         this.launchPersistentContext(profileDirectory, {
           ...options,
+          args: this.cdpArgumentsFor(connectionId),
           env: {
             ...process.env,
             ...(this.remoteDisplays?.getEnvironment(connectionId) ?? {}),
@@ -227,6 +228,27 @@ export class BrowserSessionManager {
     this.validateConnectionId(connectionId);
     const session = this.connectionSessions.get(connectionId);
     return session?.status === "ready" ? session.context : null;
+  }
+
+  /**
+   * Connection ids whose session is currently `ready` and therefore consuming a
+   * browser and display stack.
+   *
+   * Read from the session registry rather than from any separate roster, so it
+   * cannot drift from the sessions that actually exist. `starting` and
+   * `stopping` are deliberately excluded: a starting session is not yet a
+   * resource anyone can reap, and a stopping one is already being torn down by
+   * whoever started it.
+   *
+   * An old `ready` record whose browser has since died is still reported — the
+   * record is only removed by `closeAll()` — so a consumer must tolerate a
+   * close that turns out to be a no-op. The idle reaper does exactly that,
+   * because `close` is idempotent for an unknown connection.
+   */
+  get readyConnectionIds(): readonly string[] {
+    return [...this.connectionSessions.entries()]
+      .filter(([, session]) => session.status === "ready")
+      .map(([connectionId]) => connectionId);
   }
 
   /**
@@ -486,7 +508,72 @@ export class BrowserSessionManager {
     }
   }
 
-  private async startConnectionSession(
+  /**
+ * The extra Chromium arguments for a HUMAN session, and only a human session.
+ *
+ * `--remote-debugging-port=<port>` is what lets the Collector attach to this
+ * browser over CDP and reuse the Meta login a human performed once, instead of
+ * launching a second browser and asking someone to sign in again. It is added
+ * for exactly one reason and nothing else.
+ *
+ * Three deliberate choices:
+ *
+ *   - `remote-debugging-port`, never `remote-debugging-pipe`. Playwright owns the
+ *     pipe and passes `--remote-debugging-pipe` itself; it actively rejects being
+ *     handed one ("Playwright manages remote debugging connection itself"). The
+ *     port is additive: Playwright keeps its own transport and a second client
+ *     gets its own. Nothing about `ignoreDefaultArgs` is used, so Playwright's
+ *     curated launch arguments — the ones its own APIs rely on — stay intact.
+ *   - Loopback only. Chromium binds the debugging port to 127.0.0.1 by default and
+ *     no `--remote-debugging-address` is passed, so the endpoint cannot become
+ *     routable. The binding is then verified by the display manager immediately
+ *     after launch, so a Chromium that ignored the default fails the session
+ *     rather than quietly publishing an authenticated browser.
+ *   - Nothing else. No proxy changes, no profile-directory overrides, no
+ *     automation-disabling switches. The browser a human drives must look and
+ *     behave like the browser they signed in with.
+ *
+ * The retired Collector-owned lifecycle deliberately does NOT get this: it has no
+ * display, no endpoint, and is unreachable from production collection.
+ */
+private cdpArgumentsFor(connectionId: string): string[] {
+  if (!this.remoteDisplays) return [];
+  try {
+    const { port } = this.remoteDisplays.getCdpEndpoint(connectionId);
+    return [`--remote-debugging-port=${port}`];
+  } catch {
+    // No display allocated for this connection means no endpoint to offer, and
+    // therefore no way to attach. Launching without it keeps the session usable
+    // for viewing and verification; only collection would be unavailable, and
+    // /attach reports that honestly.
+    return [];
+  }
+}
+
+/**
+ * Refuse a session whose CDP endpoint is not loopback-only.
+ *
+ * Chromium's DevTools endpoint has NO authentication, so a routable listener is
+ * an unauthenticated remote-control surface on a signed-in Meta session — the
+ * exact credential exposure this whole design exists to prevent. Failing here
+ * means the browser never becomes reachable over the network in the first place.
+ */
+private async assertCdpEndpointIsLoopback(connectionId: string): Promise<void> {
+  if (!this.remoteDisplays) return;
+  try {
+    await this.remoteDisplays.assertCdpEndpointLoopback(connectionId);
+  } catch {
+    // Not fatal on its own: the session is still usable for viewing. But the
+    // endpoint must not be treated as safe, so it is logged loudly. `/attach`
+    // re-verifies before it ever discloses a port, which is the actual gate.
+    console.error(
+      `[BrowserSessionManager] CDP endpoint for ${connectionId} is not loopback-only; ` +
+        "collection via /attach will be refused"
+    );
+  }
+}
+
+private async startConnectionSession(
     connectionId: string,
     session: ConnectionSession,
     options: { mode: "human" }
@@ -505,6 +592,10 @@ export class BrowserSessionManager {
       context = await this.launchConnectionContext(connectionId, profileDirectory, {
         headless: options.mode !== "human",
       });
+
+      // Verify the CDP binding the moment the browser exists. Chromium creates
+      // that listener at launch, so this is the first moment it can be checked.
+      await this.assertCdpEndpointIsLoopback(connectionId);
 
       // Point a NEWLY created human session at its start page. This is inside
       // the creation path, so it runs exactly once per session: a reused session

@@ -63,7 +63,7 @@ export default async function AdminPricingPage({
       {verification ? (
         <PricingVerificationTable verification={verification} />
       ) : (
-        <div className="flex h-40 items-center justify-center rounded-lg border border-dashed bg-muted/40 text-sm text-muted-foreground">
+        <div className="flex h-40 items-center justify-center rounded-lg border border-dashed bg-muted/40 text-t-1 text-muted-foreground">
           {t.pricingSelectClientPrompt}
         </div>
       )}

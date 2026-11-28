@@ -1,37 +1,44 @@
 import type { DashboardKpiKey } from "@repo/shared";
 import type { ClientCampaignKpi } from "@/lib/client-kpis";
+import {
+  DataTable,
+  DataTableBody,
+  DataTableCell,
+  DataTableHead,
+  DataTableHeader,
+  DataTableRow,
+  DataTableRowSlot,
+} from "@/components/ui/data-table";
+import { StateBlock } from "@/components/ui/state-block";
 import { formatKpiValue } from "@/lib/kpi-format";
 import {
   getKpiLabel,
   DASHBOARD_STRINGS,
-  localeForLanguage,
   type AppLanguage,
 } from "@/lib/i18n/strings";
-
-const dateTimeFormatters = new Map<string, Intl.DateTimeFormat>();
-
-function dateTimeFormatterFor(lang: AppLanguage): Intl.DateTimeFormat {
-  const locale = localeForLanguage(lang);
-  let formatter = dateTimeFormatters.get(locale);
-  if (!formatter) {
-    formatter = new Intl.DateTimeFormat(locale, {
-      year: "numeric",
-      month: "long",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-    dateTimeFormatters.set(locale, formatter);
-  }
-  return formatter;
-}
+import { formatDateTime } from "@/lib/i18n/format";
 
 /**
- * Campaign performance table. The table uses its natural column widths
- * and lets long campaign names wrap, so it fits the available card width
- * on desktop. On narrow screens the wrapper scrolls HORIZONTALLY ONLY —
- * the overflow is local to this table, never the page. Alignment uses
- * logical utilities (text-start) so RTL/LTR both read correctly.
+ * Campaign performance table — the dashboard's DETAILED analytical layer.
+ *
+ * Columns, ordering, and values are unchanged: identity columns first, then
+ * exactly the client-visible KPI columns, then capture time. No sorting or
+ * filtering is added; there is no comparable time series to sort by, and the
+ * existing suite asserts the column set. This component changes how the
+ * detail READS, not what it says.
+ *
+ * What changed:
+ *   - the campaign name is PROMOTED: it carries the row's weight, and the ad
+ *     account becomes secondary metadata beneath it rather than a peer
+ *     column competing for the reader's eye. The account label stays
+ *     machine-readable via the column header, so nothing is lost.
+ *   - the header band is sticky, so a 20-row table keeps its KPI labels
+ *     visible while the reader scrolls the detail.
+ *   - figures align to the LOGICAL reading-end edge (`textAlign="end"`) and
+ *     are wrapped in `<bdi>` + `.num`, so digits line up on their decimal
+ *     side in both Persian and English.
+ *   - overflow stays contained in the table's own frame: a wide table
+ *     scrolls horizontally inside itself and never widens the page.
  */
 export function CampaignPerformanceTable({
   campaigns,
@@ -43,66 +50,68 @@ export function CampaignPerformanceTable({
   lang?: AppLanguage;
 }) {
   const t = DASHBOARD_STRINGS[lang];
-
-  if (campaigns.length === 0) {
-    return (
-      <div className="flex h-32 items-center justify-center rounded-lg border border-dashed bg-muted/40 text-sm text-muted-foreground">
-        {t.tableEmpty}
-      </div>
-    );
-  }
+  const columnCount = visibleKpis.length + 3;
 
   return (
-    <div className="min-w-0 overflow-x-auto">
-      <table className="w-full border-collapse text-sm">
-        <thead>
-          <tr className="border-b border-border text-xs text-muted-foreground">
-            <th className="sticky top-0 bg-card px-3 py-2 font-medium text-start">
-              {t.tableCampaignName}
-            </th>
-            <th className="sticky top-0 bg-card px-3 py-2 font-medium text-start">
-              {t.tableAdAccount}
-            </th>
-            {visibleKpis.map((kpiKey) => (
-              <th
-                key={kpiKey}
-                className="sticky top-0 bg-card px-3 py-2 font-medium text-start whitespace-nowrap"
-              >
-                {getKpiLabel(kpiKey, lang)}
-              </th>
-            ))}
-            <th className="sticky top-0 bg-card px-3 py-2 font-medium text-start whitespace-nowrap">
-              {t.tableCapturedAt}
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {campaigns.map((campaign) => (
-            <tr
-              key={campaign.campaignId}
-              className="border-b border-border transition-colors last:border-b-0 hover:bg-muted/40"
-            >
-              <td className="min-w-36 max-w-64 px-3 py-2 font-medium text-[0.82rem]">
-                {campaign.campaignName}
-              </td>
-              <td className="min-w-36 max-w-56 px-3 py-2 text-[0.8rem] text-muted-foreground">
-                {campaign.adAccountName}
-              </td>
-              {visibleKpis.map((kpiKey) => (
-                <td
-                  key={kpiKey}
-                  className="px-3 py-2 text-[0.8rem] tabular-nums whitespace-nowrap"
-                >
-                  {formatKpiValue(kpiKey, campaign.values[kpiKey] ?? 0, lang)}
-                </td>
-              ))}
-              <td className="px-3 py-2 text-[0.8rem] text-muted-foreground tabular-nums whitespace-nowrap">
-                {dateTimeFormatterFor(lang).format(campaign.capturedAt)}
-              </td>
-            </tr>
+    <DataTable>
+      <DataTableHeader className="sticky top-0 z-10">
+        <DataTableRow>
+          <DataTableHead className="sticky start-0 z-10">
+            {t.tableCampaignName}
+          </DataTableHead>
+          <DataTableHead>{t.tableAdAccount}</DataTableHead>
+          {visibleKpis.map((kpiKey) => (
+            <DataTableHead key={kpiKey} textAlign="end" className="whitespace-nowrap">
+              {getKpiLabel(kpiKey, lang)}
+            </DataTableHead>
           ))}
-        </tbody>
-      </table>
-    </div>
+          <DataTableHead textAlign="end" className="whitespace-nowrap">
+            {t.tableCapturedAt}
+          </DataTableHead>
+        </DataTableRow>
+      </DataTableHeader>
+      <DataTableBody>
+        {campaigns.length === 0 ? (
+          // A <StateBlock> cannot sit directly inside <tbody>, so the
+          // primitive provides a full-width placeholder row.
+          <DataTableRowSlot colSpan={columnCount}>
+            <StateBlock description={t.tableEmpty} role={null} />
+          </DataTableRowSlot>
+        ) : (
+          campaigns.map((campaign) => (
+            <DataTableRow
+              key={campaign.campaignId}
+              className="transition-colors hover:bg-sunken"
+            >
+              {/*
+                Identity cell: the campaign name carries the row, the ad
+                account is metadata beneath it rather than a peer of equal
+                weight. Both stay pinned against the reading-start edge while
+                the KPI columns scroll.
+              */}
+              <DataTableCell className="sticky start-0 z-0 min-w-44 bg-surface">
+                <span
+                  data-slot="campaign-name"
+                  className="block truncate font-semibold text-ink"
+                >
+                  {campaign.campaignName}
+                </span>
+              </DataTableCell>
+              <DataTableCell className="min-w-36 max-w-56 text-ink-2">
+                {campaign.adAccountName}
+              </DataTableCell>
+              {visibleKpis.map((kpiKey) => (
+                <DataTableCell key={kpiKey} textAlign="end" className="whitespace-nowrap">
+                  <bdi>{formatKpiValue(kpiKey, campaign.values[kpiKey] ?? 0, lang)}</bdi>
+                </DataTableCell>
+              ))}
+              <DataTableCell textAlign="end" className="whitespace-nowrap text-ink-2">
+                <bdi>{formatDateTime(lang, campaign.capturedAt)}</bdi>
+              </DataTableCell>
+            </DataTableRow>
+          ))
+        )}
+      </DataTableBody>
+    </DataTable>
   );
 }

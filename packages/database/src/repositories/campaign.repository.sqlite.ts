@@ -55,6 +55,23 @@ export class SqliteCampaignRepository implements CampaignRepository {
     return row ? toDomain(row) : null;
   }
 
+  async findByAdAccountAndMetaCampaignId(
+    adAccountId: string,
+    metaCampaignId: string
+  ): Promise<Campaign | null> {
+    // An empty or whitespace id must never reach the query: it would match a
+    // row whose meta_campaign_id is NULL/'' rather than finding nothing, which
+    // is precisely the false identity match this method exists to prevent.
+    if (metaCampaignId.trim() === "") return null;
+
+    const row = this.db
+      .prepare(
+        "SELECT * FROM campaigns WHERE ad_account_id = ? AND meta_campaign_id = ? LIMIT 1"
+      )
+      .get(adAccountId, metaCampaignId) as CampaignRow | undefined;
+    return row ? toDomain(row) : null;
+  }
+
   async findByIds(ids: string[]): Promise<Campaign[]> {
     if (ids.length === 0) return [];
     const placeholders = ids.map(() => "?").join(", ");

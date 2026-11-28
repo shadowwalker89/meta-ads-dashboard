@@ -41,6 +41,7 @@ function managerHarness(
   const launched: Array<{
     profileDirectory: string;
     headless: boolean;
+    args: string[] | undefined;
     fake: ReturnType<typeof fakeContext>;
   }> = [];
   const directories: string[] = [];
@@ -48,13 +49,20 @@ function managerHarness(
   const dependencies: BrowserSessionManagerDependencies = {
     launchPersistentContext: async (profileDirectory, options) => {
       const fake = fakeContext();
-      launched.push({ profileDirectory, headless: options.headless, fake });
+      launched.push({
+        profileDirectory,
+        headless: options.headless,
+        args: options.args,
+        fake,
+      });
       return fake.context;
     },
     remoteDisplays: {
       start: async (connectionId) => { displayEvents.push(`start:${connectionId}`); },
       getEnvironment: (connectionId) => ({ DISPLAY: connectionId === "connection-A" ? ":100" : ":101", XAUTHORITY: `/internal/${connectionId}` }),
       getWebSocketEndpoint: (connectionId) => ({ host: "127.0.0.1", port: connectionId === "connection-A" ? 7100 : 7101 }),
+      getCdpEndpoint: (connectionId) => ({ host: "127.0.0.1", port: connectionId === "connection-A" ? 7200 : 7201 }),
+      assertCdpEndpointLoopback: async () => undefined,
       getViewCredentials: (connectionId) => ({ vncPassword: `test-only-vnc-password-${connectionId}` }),
       close: async (connectionId) => { displayEvents.push(`close:${connectionId}`); },
       closeAll: async () => undefined,
@@ -175,7 +183,12 @@ test("failed launch leaves no active session and allows a later retry", async ()
       attempts += 1;
       if (attempts === 1) throw new Error("launch failed");
       const fake = fakeContext();
-      launched.push({ profileDirectory, headless: options.headless, fake });
+      launched.push({
+        profileDirectory,
+        headless: options.headless,
+        args: options.args,
+        fake,
+      });
       return fake.context;
     },
   });
@@ -390,6 +403,8 @@ test("the default navigation reuses the context's existing first tab", async () 
       start: async () => undefined,
       getEnvironment: () => ({ DISPLAY: ":100", XAUTHORITY: "/internal/x" }),
       getWebSocketEndpoint: () => ({ host: "127.0.0.1", port: 7100 }),
+      getCdpEndpoint: () => ({ host: "127.0.0.1", port: 7200 }),
+      assertCdpEndpointLoopback: async () => undefined,
       getViewCredentials: () => ({ vncPassword: "test-only" }),
       close: async () => undefined,
       closeAll: async () => undefined,
@@ -423,6 +438,8 @@ test("the default navigation opens a page when the context has none", async () =
       start: async () => undefined,
       getEnvironment: () => ({ DISPLAY: ":100", XAUTHORITY: "/internal/x" }),
       getWebSocketEndpoint: () => ({ host: "127.0.0.1", port: 7100 }),
+      getCdpEndpoint: (connectionId: string) => ({ host: "127.0.0.1", port: 7200, path: connectionId }),
+      assertCdpEndpointLoopback: async () => undefined,
       getViewCredentials: () => ({ vncPassword: "test-only" }),
       close: async () => undefined,
       closeAll: async () => undefined,
@@ -542,4 +559,99 @@ test("collectFromConnection never closes the context it lent", async () => {
   assert.equal(state.pageCloseCalls, 1, "and closed exactly that page");
   assert.equal(state.closeCalls, 0, "the borrowed context must stay open");
   assert.equal(manager.getStatus("connection-A"), "ready");
+});
+
+// ---------------------------------------------------------------------------
+// CDP launch arguments
+//
+// The collector reaches the human's authenticated browser over CDP. That is the
+// whole reason these assertions exist: if the argument silently stopped being
+// passed, every collection would fail at attach time with an error that looks
+// like "no browser is open" and nothing would point at the cause.
+// ---------------------------------------------------------------------------
+
+test("human sessions launch with their own loopback CDP port, and the retired collector browser never does", async () => {
+  const { manager, launched } = managerHarness();
+
+  await manager.prepare("connection-A", { mode: "human" });
+  await manager.prepare("connection-B", { mode: "human" });
+  await manager.getCollectorContext("be26b40d-c7f5-46c5-853a-886d44cf9c5c");
+
+  const humanA = launched[0];
+  const humanB = launched[1];
+  const collector = launched[2];
+
+  // Per-connection, never shared.
+  assert.deepEqual(humanA.args, ["--remote-debugging-port=7200"]);
+  assert.deepEqual(humanB.args, ["--remote-debugging-port=7201"]);
+  assert.notEqual(humanA.args?.[0], humanB.args?.[0]);
+
+  // Playwright's managed pipe is never overridden or re-declared, and no
+  // ignoreDefaultArgs is used anywhere.
+  for (const entry of launched) {
+    for (const arg of entry.args ?? []) {
+      assert.ok(
+        !arg.startsWith("--remote-debugging-pipe"),
+        "Playwright owns the pipe and rejects being handed one"
+      );
+      assert.ok(
+        !arg.startsWith("--user-data-dir"),
+        "the profile directory is Playwright's to manage"
+      );
+    }
+  }
+
+  // The Collector-owned lifecycle has no display and therefore no endpoint.
+  assert.equal(
+    collector.args,
+    undefined,
+    "the retired per-connection collector browser is headless, displayless, and unreachable over CDP"
+  );
+
+  await manager.shutdown();
+});
+
+test("a human session still launches when no CDP endpoint is available", async () => {
+  // A display exists (the session is viewable and verifiable) but the endpoint
+  // does not — e.g. a display allocated by a build predating the CDP range. The
+  // session must still come up; only collection is unavailable, and /attach
+  // reports that rather than the browser failing to exist.
+  const { manager, launched } = managerHarness({
+    remoteDisplays: {
+      start: async () => undefined,
+      getEnvironment: () => ({ DISPLAY: ":100", XAUTHORITY: "/internal/x" }),
+      getWebSocketEndpoint: () => ({ host: "127.0.0.1", port: 7100 }),
+      getCdpEndpoint: () => {
+        throw new Error("Remote browser display is not active");
+      },
+      assertCdpEndpointLoopback: async () => undefined,
+      getViewCredentials: () => ({ vncPassword: "test-only" }),
+      close: async () => undefined,
+      closeAll: async () => undefined,
+    },
+  });
+
+  await manager.prepare("connection-A", { mode: "human" });
+
+  assert.equal(manager.getStatus("connection-A"), "ready", "the session is usable");
+  assert.deepEqual(launched[0].args, [], "no display, no port, and no invented one");
+
+  await manager.shutdown();
+});
+
+test("readyConnectionIds lists exactly the ready sessions", async () => {
+  const { manager } = managerHarness();
+
+  assert.deepEqual(manager.readyConnectionIds, [], "no sessions, no ids");
+
+  await manager.prepare("connection-A", { mode: "human" });
+  assert.deepEqual(manager.readyConnectionIds, ["connection-A"]);
+
+  await manager.prepare("connection-B", { mode: "human" });
+  assert.deepEqual(manager.readyConnectionIds, ["connection-A", "connection-B"]);
+
+  // Closing removes it from the ready set, even though the registry entry
+  // survives (the separate A5 concern).
+  await manager.close("connection-A");
+  assert.deepEqual(manager.readyConnectionIds, ["connection-B"]);
 });

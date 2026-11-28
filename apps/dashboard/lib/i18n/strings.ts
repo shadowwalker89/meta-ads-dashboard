@@ -360,6 +360,30 @@ export interface DashboardStrings {
   chartNoData: string;
   /** Filled with {metric}. */
   chartBarsAriaLabel: string;
+  /**
+   * The share of the total contributed by everything EXCEPT the leading
+   * campaign. Filled with {share} (e.g. "۶۲.۴%").
+   */
+  chartRestShare: string;
+  /**
+   * CONCENTRATION readout — how many leading campaigns together account for
+   * {share} of the total. Filled with {count} (a localized number) and
+   * {share} (a localized percentage). Answers a question the ranked list
+   * cannot: not "which is biggest" but "how few campaigns are most of this".
+   */
+  chartConcentration: string;
+  /**
+   * The single largest campaign's share of the total. Filled with {share}.
+   * Its share is deliberately NOT also printed as a row in the list: the
+   * leader row would duplicate this readout.
+   */
+  chartLeaderShare: string;
+  /**
+   * The leader row in the ranked list, now identified by rank only. Its value
+   * is shown, but its SHARE is omitted because the concentration readout above
+   * already carries it.
+   */
+  chartRankColumn: string;
 
   // Data export button
   exportIdle: string;
@@ -375,6 +399,20 @@ export interface DashboardStrings {
 
   // KPI trend label
   trendVsPrevious: string;
+  /**
+   * Direction as WORDS, not only as an ▲/▼ glyph and a colour. The glyph is
+   * `aria-hidden` and the wash is meaningless without colour vision, so these
+   * are what a screen reader actually receives. They are visible text, not an
+   * `aria-label`, because an `aria-label` on a non-interactive wrapper is not
+   * reliably announced.
+   */
+  trendUp: string;
+  trendDown: string;
+  /**
+   * Replaces the bare em dash when no trustworthy comparison exists, so the
+   * state means something instead of being announced as "dash".
+   */
+  trendNoComparison: string;
   kpiHelpAria: string;
 
   // Advanced reporting placeholder surface
@@ -434,6 +472,11 @@ export interface DashboardStrings {
   metaConnectionsVerified: string;
   metaConnectionsAwaitingLogin: string;
   metaConnectionsVerifyingHint: string;
+  metaConnectionsBrowserTitle: string;
+  metaConnectionsBrowserUnknown: string;
+  metaConnectionsBrowserOpen: string;
+  metaConnectionsBrowserClosed: string;
+  metaConnectionsBrowserHint: string;
   metaConnectionsReportingTitle: string;
   metaConnectionsReportingRunning: string;
   metaConnectionsReportingStopped: string;
@@ -635,6 +678,12 @@ export const DASHBOARD_STRINGS: Record<AppLanguage, DashboardStrings> = {
     metaConnectionsVerified: "تأیید‌شده، آماده",
     metaConnectionsAwaitingLogin: "در انتظار ورود به متا",
     metaConnectionsVerifyingHint: "پس از ورود به متا، دکمه‌ی تأیید اتصال را بزنید.",
+    metaConnectionsBrowserTitle: "آخرین وضعیت مرورگر",
+    metaConnectionsBrowserUnknown: "نامشخص",
+    metaConnectionsBrowserOpen: "باز",
+    metaConnectionsBrowserClosed: "بسته",
+    metaConnectionsBrowserHint:
+      "نتیجه‌ی آخرین باز یا بستن مرورگر در همین صفحه. بستن مرورگر، تأیید اتصال را تغییر نمی‌دهد و برای گزارش‌گیری هم مانعی نیست.",
     metaConnectionsReportingTitle: "گزارش‌گیری کمپین",
     metaConnectionsReportingRunning: "در حال اجرا",
     metaConnectionsReportingStopped: "متوقف",
@@ -917,6 +966,10 @@ export const DASHBOARD_STRINGS: Record<AppLanguage, DashboardStrings> = {
     chartNoMetric: "هیچ معیار نموداری برای این مشتری فعال نیست.",
     chartNoData: "هنوز داده‌ای برای این بازه ثبت نشده است.",
     chartBarsAriaLabel: "مقایسه‌ی کمپین‌ها — {metric}",
+    chartRestShare: "سایر کمپین‌ها {share}",
+    chartConcentration: "{count} کمپین برتر، {share} از کل {metric}",
+    chartLeaderShare: "سهم بزرگ‌ترین کمپین",
+    chartRankColumn: "رتبه",
 
     exportIdle: "خروجی داده",
     exportLoading: "در حال تهیه‌ی خروجی…",
@@ -929,6 +982,9 @@ export const DASHBOARD_STRINGS: Record<AppLanguage, DashboardStrings> = {
     period90Days: "۹۰ روز",
 
     trendVsPrevious: "نسبت به دوره قبل",
+    trendUp: "افزایش",
+    trendDown: "کاهش",
+    trendNoComparison: "بدون مقایسه",
     kpiHelpAria: "راهنمای شاخص",
 
     advancedTitle: "گزارش پیشرفته",
@@ -1093,6 +1149,12 @@ export const DASHBOARD_STRINGS: Record<AppLanguage, DashboardStrings> = {
     metaConnectionsVerified: "Verified, ready",
     metaConnectionsAwaitingLogin: "Waiting for Meta login",
     metaConnectionsVerifyingHint: "After signing in to Meta, press Verify connection.",
+    metaConnectionsBrowserTitle: "Last browser status",
+    metaConnectionsBrowserUnknown: "Unknown",
+    metaConnectionsBrowserOpen: "Open",
+    metaConnectionsBrowserClosed: "Closed",
+    metaConnectionsBrowserHint:
+      "The result of the last Open or Close browser action on this page. Closing the browser does not change the connection verification and does not block Campaign Reporting.",
     metaConnectionsReportingTitle: "Campaign Reporting",
     metaConnectionsReportingRunning: "Running",
     metaConnectionsReportingStopped: "Stopped",
@@ -1372,6 +1434,10 @@ export const DASHBOARD_STRINGS: Record<AppLanguage, DashboardStrings> = {
     chartNoMetric: "No chart metric is enabled for this client.",
     chartNoData: "No data recorded for this period yet.",
     chartBarsAriaLabel: "Campaign comparison — {metric}",
+    chartRestShare: "other campaigns {share}",
+    chartConcentration: "top {count} campaigns = {share} of total {metric}",
+    chartLeaderShare: "largest campaign share",
+    chartRankColumn: "Rank",
 
     exportIdle: "Export data",
     exportLoading: "Preparing export…",
@@ -1384,6 +1450,9 @@ export const DASHBOARD_STRINGS: Record<AppLanguage, DashboardStrings> = {
     period90Days: "90 days",
 
     trendVsPrevious: "vs previous period",
+    trendUp: "up",
+    trendDown: "down",
+    trendNoComparison: "no comparison",
     kpiHelpAria: "Metric help",
 
     advancedTitle: "Advanced Reporting",
