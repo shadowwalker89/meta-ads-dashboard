@@ -3,6 +3,7 @@ import type {
   AdAccountRepository,
   ClientRepository,
   CollectorJobRepository,
+  MetaConnection,
   MetaConnectionRepository,
   PackageRepository,
 } from "@repo/shared";
@@ -44,9 +45,14 @@ import type { CollectorOrchestrator } from "./collector-orchestrator.js";
  * A gate that does not pass is a SKIP, never an error. It must not throw, must
  * not start a CollectorJob (so no `failed` row accumulates on every timer tick),
  * must not call the orchestrator, and therefore can never open a browser
- * context or touch a session. Neither "Stop Reporting" nor a disconnected or
- * unverified connection is a fault to report — they are ordinary operational
- * states, so they are skipped quietly rather than logged on every tick.
+ * context or touch a session. A deliberate Stop is skipped quietly on every
+ * tick, but a Running connection that is not ready is logged ONCE per account
+ * per run: that is the actionable case where nothing is collected.
+ *
+ * Skips now carry a reason code, and each run reports counts per reason. This
+ * is diagnosis only: the eligibility CONDITIONS below are unchanged, as are
+ * the frequency and due-ness checks. No client names or campaign data are ever
+ * logged — only ad account ids and reason codes.
  *
  * The three concerns stay separate and are never collapsed:
  *
@@ -98,6 +104,25 @@ export interface DueAdAccount {
   lastRunAt: Date | null;
 }
 
+/** Why an ad account was not collected this run. */
+export type CollectionSkipReason =
+  | "no_connection"
+  | "connection_missing"
+  | "reporting_stopped"
+  | "connection_not_ready"
+  | "not_due";
+
+/** Reasons produced by the eligibility gate; `not_due` comes from the frequency check. */
+export type EligibilitySkipReason = Exclude<CollectionSkipReason, "not_due">;
+
+/** A failed eligibility check. `null` means eligible. */
+export interface EligibilitySkip {
+  readonly code: EligibilitySkipReason;
+  /** Present for `connection_not_ready`: the fields that made it unready. */
+  readonly provisioningState?: MetaConnection["provisioningState"];
+  readonly status?: MetaConnection["status"];
+}
+
 export interface SchedulerRunResult {
   /** Total ad accounts evaluated across all clients. */
   evaluated: number;
@@ -105,11 +130,37 @@ export interface SchedulerRunResult {
   collected: number;
   /**
    * Ad accounts evaluated but not collected — either not due, or not eligible.
-   * The two reasons are not separated here on purpose: eligibility is a
-   * deliberate operational skip, not an outcome an operator needs counted
-   * separately from ordinary not-yet-due accounts.
+   * Unchanged: this still merges both kinds of skip. Use `skippedReasons` for
+   * the per-reason breakdown.
    */
   skipped: number;
+  /**
+   * Additive diagnostic detail. Optional so existing callers that construct or
+   * read only `{ evaluated, collected, skipped }` remain valid.
+   */
+  skippedReasons?: Readonly<Record<CollectionSkipReason, number>>;
+}
+
+const SKIP_REASON_ORDER: readonly CollectionSkipReason[] = [
+  "no_connection",
+  "connection_missing",
+  "reporting_stopped",
+  "connection_not_ready",
+  "not_due",
+];
+
+function emptySkipReasons(): Record<CollectionSkipReason, number> {
+  return {
+    no_connection: 0,
+    connection_missing: 0,
+    reporting_stopped: 0,
+    connection_not_ready: 0,
+    not_due: 0,
+  };
+}
+
+function formatSkipReasons(counts: Readonly<Record<CollectionSkipReason, number>>): string {
+  return `{${SKIP_REASON_ORDER.map((reason) => `${reason}:${counts[reason]}`).join(",")}}`;
 }
 
 export class CollectionScheduler {
@@ -129,7 +180,15 @@ export class CollectionScheduler {
    * account and invokes collection for exactly the due ones.
    */
   async runDueCollections(now: Date = new Date()): Promise<SchedulerRunResult> {
-    const { due, evaluated } = await this.evaluate(now);
+    const { due, evaluated, skippedReasons, notReadyAdAccountIds } = await this.evaluate(now);
+
+    // ONE line per actionable skip: reporting is Running but the connection is
+    // not ready, so the scheduler collected nothing. Deliberate Stops stay quiet.
+    for (const adAccountId of notReadyAdAccountIds) {
+      console.warn(
+        `[Scheduler] not collecting adAccountId=${adAccountId} reason=connection_not_ready`
+      );
+    }
 
     for (const entry of due) {
       console.log(
@@ -142,8 +201,17 @@ export class CollectionScheduler {
     // Unchanged derivation: everything evaluated that was not collected. This
     // covers both reasons not to collect — not eligible (reporting stopped, no
     // connection) and eligible but not yet due — which is exactly what the
-    // counter has always meant.
-    return { evaluated, collected: due.length, skipped: evaluated - due.length };
+    // counter has always meant. The breakdown is additive diagnosis only.
+    console.log(
+      `[Scheduler] evaluated=${evaluated} collected=${due.length} ` +
+        `skipped=${evaluated - due.length} skippedReasons=${formatSkipReasons(skippedReasons)}`
+    );
+    return {
+      evaluated,
+      collected: due.length,
+      skipped: evaluated - due.length,
+      skippedReasons,
+    };
   }
 
   /**
@@ -165,8 +233,15 @@ export class CollectionScheduler {
    * partial index on running jobs (future work, deliberately not
    * over-engineered here).
    */
-  private async evaluate(now: Date): Promise<{ due: DueAdAccount[]; evaluated: number }> {
+  private async evaluate(now: Date): Promise<{
+    due: DueAdAccount[];
+    evaluated: number;
+    skippedReasons: Record<CollectionSkipReason, number>;
+    notReadyAdAccountIds: string[];
+  }> {
     const due: DueAdAccount[] = [];
+    const skippedReasons = emptySkipReasons();
+    const notReadyAdAccountIds: string[] = [];
     let evaluated = 0;
     let cursor: string | undefined;
 
@@ -186,7 +261,12 @@ export class CollectionScheduler {
           // Runs BEFORE the due-check, and is a skip rather than a failure.
           // Everything below this line is the pre-existing frequency logic,
           // untouched.
-          if (!(await this.isEligible(adAccount))) {
+          const skip = await this.isEligible(adAccount);
+          if (skip !== null) {
+            skippedReasons[skip.code] += 1;
+            if (skip.code === "connection_not_ready") {
+              notReadyAdAccountIds.push(adAccount.id);
+            }
             continue;
           }
           // ----------------------------------------------------------------
@@ -203,6 +283,8 @@ export class CollectionScheduler {
             })
           ) {
             due.push({ adAccount, collectionFrequency, lastRunAt });
+          } else {
+            skippedReasons.not_due += 1;
           }
         }
       }
@@ -210,7 +292,7 @@ export class CollectionScheduler {
       cursor = page.nextCursor ?? undefined;
     } while (cursor);
 
-    return { due, evaluated };
+    return { due, evaluated, skippedReasons, notReadyAdAccountIds };
   }
 
   /**
@@ -239,27 +321,35 @@ export class CollectionScheduler {
    * usable again.
    *
    * A missing connection row is treated as ineligible, which is fail-closed.
+   *
+   * Returns `null` when eligible, otherwise a reason code describing WHICH of
+   * the conditions failed. The conditions and their order are unchanged — only
+   * the return value is richer, so the run can be diagnosed without guessing.
    */
-  private async isEligible(adAccount: AdAccount): Promise<boolean> {
+  private async isEligible(adAccount: AdAccount): Promise<EligibilitySkip | null> {
     const metaConnectionId = adAccount.metaConnectionId;
     if (!metaConnectionId) {
-      return false;
+      return { code: "no_connection" };
     }
 
     const connection = await this.deps.metaConnectionRepository.findById(metaConnectionId);
     if (!connection) {
-      return false;
+      return { code: "connection_missing" };
     }
 
     if (!connection.campaignReportingEnabled) {
-      return false;
+      return { code: "reporting_stopped" };
     }
 
     if (!isMetaConnectionReady(connection)) {
-      return false;
+      return {
+        code: "connection_not_ready",
+        provisioningState: connection.provisioningState,
+        status: connection.status,
+      };
     }
 
-    return true;
+    return null;
   }
 
   /**

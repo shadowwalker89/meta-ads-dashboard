@@ -484,6 +484,26 @@ export interface DashboardStrings {
   metaConnectionsReportingStop: string;
   metaConnectionsReportingHint: string;
   metaConnectionsReportingFailed: string;
+  metaConnectionsWorking: string;
+  metaConnectionsVerifySuccess: string;
+  metaConnectionsVerifyHandoffSuccess: string;
+  metaConnectionsReadinessTitle: string;
+  metaConnectionsReadinessReady: string;
+  metaConnectionsReadinessNotReady: string;
+  metaConnectionsNotReadyDisconnected: string;
+  metaConnectionsNotReadyProvisioning: string;
+  metaConnectionsNotReadyNeverVerified: string;
+  metaConnectionsCollectionTitle: string;
+  metaConnectionsCollectingYes: string;
+  metaConnectionsCollectingNo: string;
+  metaConnectionsNotCollectingWarning: string;
+  metaConnectionsNoLinkedAccountsWarning: string;
+  metaConnectionsLastCollection: string;
+  metaConnectionsLastCollectionNever: string;
+  metaConnectionsLastCollectionAt: string;
+  metaConnectionsJobStatusRunning: string;
+  metaConnectionsJobStatusSuccess: string;
+  metaConnectionsJobStatusFailed: string;
   browserViewerZoomIn: string;
   browserViewerZoomOut: string;
   campaignOwnershipTitle: string;
@@ -690,7 +710,7 @@ export const DASHBOARD_STRINGS: Record<AppLanguage, DashboardStrings> = {
     metaConnectionsReportingStart: "شروع گزارش‌گیری",
     metaConnectionsReportingStop: "توقف گزارش‌گیری",
     metaConnectionsReportingHint:
-      "گزارش‌گیری کمپین مستقل از وضعیت اتصال و تأیید است. توقف آن، ورود یا تأیید اتصال را تغییر نمی‌دهد.",
+      "این فقط قصد شماست. جمع آوری خودکار تنها زمانی انجام می شود که اتصال آماده و یک اکانت تبلیغاتی مرتبط وجود داشته باشد. توقف آن، ورود یا تأیید اتصال را تغییر نمی دهد.",
     metaConnectionsReportingFailed: "تغییر وضعیت گزارش‌گیری ناموفق بود.",
     browserViewerZoomIn: "بزرگ‌نمایی نمایشگر",
     browserViewerZoomOut: "کوچک‌نمایی نمایشگر",
@@ -1042,6 +1062,28 @@ export const DASHBOARD_STRINGS: Record<AppLanguage, DashboardStrings> = {
     auditActivityMetadataClientDeactivated: "«{name}»",
     auditActivityMetadataClientDeactivatedGeneric: "مشتری غیرفعال شد",
     auditActivityMetadataDataExportCreated: "بازه‌ی {range} روز — {rows} ردیف",
+    metaConnectionsWorking: "در حال انجام...",
+    metaConnectionsVerifySuccess: "اتصال تأیید شد.",
+    metaConnectionsVerifyHandoffSuccess: "اتصال تأیید شد و نشست مرورگر برای جمع آوری ذخیره شد.",
+    metaConnectionsReadinessTitle: "آمادگی اتصال",
+    metaConnectionsReadinessReady: "آماده",
+    metaConnectionsReadinessNotReady: "آماده نیست",
+    metaConnectionsNotReadyDisconnected: "اتصال قطع شده است. دکمهی اتصال دوباره را بزنید.",
+    metaConnectionsNotReadyProvisioning: "ورود به متا کامل نشده است (وضعیت: {state}).",
+    metaConnectionsNotReadyNeverVerified: "اتصال هنوز تأیید نشده است (وضعیت: {state}).",
+    metaConnectionsCollectionTitle: "جمع آوری خودکار",
+    metaConnectionsCollectingYes: "جمع آوری خودکار: بله",
+    metaConnectionsCollectingNo: "جمع آوری خودکار: خیر",
+    metaConnectionsNotCollectingWarning:
+      "گزارش‌گیری کمپین در حال اجرا است، اما اتصال آماده نیست. هیچ داده ای جمع آوری نمی شود. مرورگر را باز کنید، وارد شوید، صفحه‌ی Campaigns در Ads Manager را باز کنید، سپس تأیید اتصال را بزنید.",
+    metaConnectionsNoLinkedAccountsWarning:
+      "گزارش‌گیری کمپین در حال اجرا است، اما هیچ اکانت تبلیغاتی مرتبطی وجود ندارد. هیچ داده ای جمع آوری نمی شود.",
+    metaConnectionsLastCollection: "آخرین جمع آوری",
+    metaConnectionsLastCollectionNever: "هرگز",
+    metaConnectionsLastCollectionAt: "{label}: {status} در {time}",
+    metaConnectionsJobStatusRunning: "در حال اجرا",
+    metaConnectionsJobStatusSuccess: "موفق",
+    metaConnectionsJobStatusFailed: "ناموفق",
   },
   en: {
     brandTitle: "Meta Ads Panel",
@@ -1161,8 +1203,30 @@ export const DASHBOARD_STRINGS: Record<AppLanguage, DashboardStrings> = {
     metaConnectionsReportingStart: "Start Reporting",
     metaConnectionsReportingStop: "Stop Reporting",
     metaConnectionsReportingHint:
-      "Campaign Reporting is independent of the connection and verification state. Stopping it does not change the Meta login or the verification.",
+      "This is your intent only. Automatic collection happens only when the connection is ready and at least one ad account is linked. Stopping it does not change the Meta login or the verification.",
     metaConnectionsReportingFailed: "Could not change the Campaign Reporting state.",
+    metaConnectionsWorking: "Working...",
+    metaConnectionsVerifySuccess: "Connection verified.",
+    metaConnectionsVerifyHandoffSuccess: "Connection verified; browser session captured for collection.",
+    metaConnectionsReadinessTitle: "Connection readiness",
+    metaConnectionsReadinessReady: "Ready",
+    metaConnectionsReadinessNotReady: "Not ready",
+    metaConnectionsNotReadyDisconnected: "The connection is disconnected. Press Reconnect.",
+    metaConnectionsNotReadyProvisioning: "The Meta login is not complete (state: {state}).",
+    metaConnectionsNotReadyNeverVerified: "The connection has not been verified yet (state: {state}).",
+    metaConnectionsCollectionTitle: "Automatic collection",
+    metaConnectionsCollectingYes: "Collecting automatically: Yes",
+    metaConnectionsCollectingNo: "Collecting automatically: No",
+    metaConnectionsNotCollectingWarning:
+      "Reporting is Running, but the connection is not ready. Nothing is being collected. Open the browser, sign in, open the Ads Manager Campaigns page, then press Verify.",
+    metaConnectionsNoLinkedAccountsWarning:
+      "Reporting is Running, but no ad account is linked. Nothing is being collected.",
+    metaConnectionsLastCollection: "Last collection",
+    metaConnectionsLastCollectionNever: "Never",
+    metaConnectionsLastCollectionAt: "{label}: {status} at {time}",
+    metaConnectionsJobStatusRunning: "running",
+    metaConnectionsJobStatusSuccess: "success",
+    metaConnectionsJobStatusFailed: "failed",
     browserViewerZoomIn: "Zoom in viewer",
     browserViewerZoomOut: "Zoom out viewer",
     adminUsersCreate: "Create user",

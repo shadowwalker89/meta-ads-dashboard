@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { AdAccount, MetaConnection, User } from "@repo/shared";
+import type { AdAccount, CollectorJobStatus, MetaConnection, User } from "@repo/shared";
 import { getAuditService } from "@/lib/audit";
 import { getDatabase, getRepositories } from "@/lib/db";
 
@@ -8,6 +8,17 @@ export type ActionResult<T> = { ok: true; value: T } | { ok: false; error: strin
 
 export interface MetaConnectionEntry extends MetaConnection {
   adAccounts: AdAccount[];
+}
+
+/**
+ * A client-safe projection of the latest CollectorJob for one linked ad
+ * account. Dates cross the server boundary as ISO strings; no new repository
+ * method is needed — `findLatestForAdAccount` already exists.
+ */
+export interface LastCollectionEntry {
+  readonly adAccountId: string;
+  readonly status: CollectorJobStatus;
+  readonly startedAt: string;
 }
 
 export function canManageMetaConnections(user: Pick<User, "role"> | null): boolean {
@@ -44,8 +55,10 @@ function validatedMetadata(input: { name: unknown; identityLabel?: unknown }): {
 export async function getMetaConnectionManagementData(db?: Db): Promise<{
   connections: MetaConnectionEntry[];
   unassignedAdAccounts: AdAccount[];
+  lastCollections: Record<string, LastCollectionEntry>;
 }> {
-  const { metaConnectionRepository, adAccountRepository } = getRepositories(db);
+  const { metaConnectionRepository, adAccountRepository, collectorJobRepository } =
+    getRepositories(db);
   const connections = await metaConnectionRepository.listAll();
   const entries = await Promise.all(
     connections.map(async (connection) => ({
@@ -53,9 +66,26 @@ export async function getMetaConnectionManagementData(db?: Db): Promise<{
       adAccounts: await metaConnectionRepository.findAdAccounts(connection.id),
     }))
   );
+
+  // Read-only diagnosis for the management screen: one existing query per
+  // linked ad account. No client names or campaign data leave the server.
+  const lastCollections: Record<string, LastCollectionEntry> = {};
+  for (const entry of entries) {
+    for (const account of entry.adAccounts) {
+      const job = await collectorJobRepository.findLatestForAdAccount(account.id);
+      if (!job) continue;
+      lastCollections[account.id] = {
+        adAccountId: account.id,
+        status: job.status,
+        startedAt: job.startedAt.toISOString(),
+      };
+    }
+  }
+
   return {
     connections: entries,
     unassignedAdAccounts: await adAccountRepository.findUnassigned(),
+    lastCollections,
   };
 }
 

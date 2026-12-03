@@ -102,10 +102,9 @@ async function main() {
   try {
     await reconcileInterruptedJobs(repos.collectorJobRepository);
 
-    const result = await scheduler.runDueCollections();
-    console.log(
-      `[Scheduler] evaluated=${result.evaluated} collected=${result.collected} skipped=${result.skipped}`
-    );
+    // runDueCollections logs its own actionable skips and the per-reason
+    // summary, so an external trigger needs no second summary line here.
+    await scheduler.runDueCollections();
   } finally {
     await sessionManager.shutdown();
     await storage.close();

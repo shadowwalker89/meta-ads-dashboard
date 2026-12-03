@@ -13,9 +13,9 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { useDashboardLang } from "@/components/layout/language-provider";
-import type { DashboardStrings } from "@/lib/i18n/strings";
+import { tpl, type DashboardStrings } from "@/lib/i18n/strings";
 import { formatDateTime, formatNumber } from "@/lib/i18n/format";
-import type { MetaConnectionEntry } from "@/lib/meta-connections";
+import type { LastCollectionEntry, MetaConnectionEntry } from "@/lib/meta-connections";
 import type { BrowserViewerTicket } from "@/lib/meta-connection-browser";
 import { MetaConnectionBrowserViewer } from "@/components/admin/meta-connection-browser-viewer";
 import {
@@ -147,12 +147,99 @@ export function browserUiStateLabel(
   return t.metaConnectionsBrowserUnknown;
 }
 
+/**
+ * Per-action feedback, keyed by the control that produced it (e.g.
+ * `actions:<connectionId>`). The previous line stays visible until the NEXT
+ * action on that same control completes, so a failure can never vanish just
+ * because an unrelated button was pressed on another card.
+ */
+export interface ActionFeedback {
+  readonly pending: string | null;
+  readonly message: string | null;
+  readonly tone: "success" | "error" | null;
+}
+
+const EMPTY_FEEDBACK: ActionFeedback = { pending: null, message: null, tone: null };
+
+export function feedbackFor(
+  states: Readonly<Record<string, ActionFeedback>>,
+  key: string
+): ActionFeedback {
+  return states[key] ?? EMPTY_FEEDBACK;
+}
+
+function FeedbackLine({
+  state,
+  testId,
+}: {
+  state: ActionFeedback;
+  testId: string;
+}) {
+  const text = state.pending ?? state.message;
+  if (!text) return null;
+  return (
+    <p
+      role="status"
+      data-testid={testId}
+      className={`text-t-1 ${state.tone === "error" ? "text-destructive" : "text-muted-foreground"}`}
+    >
+      {text}
+    </p>
+  );
+}
+
+/**
+ * Plain-language explanation of WHY a connection is not ready. Called only
+ * when the shared `isMetaConnectionReady()` has already said "not ready", so
+ * it never becomes a second, drifting definition of readiness.
+ */
+export function notReadyReason(
+  connection: MetaConnectionEntry,
+  t: DashboardStrings
+): string {
+  if (connection.status === "disconnected") {
+    return t.metaConnectionsNotReadyDisconnected;
+  }
+  if (connection.provisioningState !== "connected") {
+    return tpl(t.metaConnectionsNotReadyProvisioning, {
+      state: connection.provisioningState,
+    });
+  }
+  return tpl(t.metaConnectionsNotReadyNeverVerified, {
+    state: connection.provisioningState,
+  });
+}
+
+/** Most recent known collection across a connection's linked ad accounts. */
+export function latestCollection(
+  connection: MetaConnectionEntry,
+  lastCollections: Readonly<Record<string, LastCollectionEntry>>
+): LastCollectionEntry | null {
+  let latest: LastCollectionEntry | null = null;
+  for (const account of connection.adAccounts) {
+    const entry = lastCollections[account.id];
+    if (!entry) continue;
+    if (!latest || new Date(entry.startedAt) > new Date(latest.startedAt)) {
+      latest = entry;
+    }
+  }
+  return latest;
+}
+
+function collectionStatusLabel(status: LastCollectionEntry["status"], t: DashboardStrings): string {
+  if (status === "success") return t.metaConnectionsJobStatusSuccess;
+  if (status === "failed") return t.metaConnectionsJobStatusFailed;
+  return t.metaConnectionsJobStatusRunning;
+}
+
 export function MetaConnectionManagement({
   connections,
   unassignedAdAccounts,
+  lastCollections = {},
 }: {
   connections: MetaConnectionEntry[];
   unassignedAdAccounts: AdAccount[];
+  lastCollections?: Readonly<Record<string, LastCollectionEntry>>;
 }) {
   const { strings: t, lang } = useDashboardLang();
   const router = useRouter();
@@ -161,7 +248,20 @@ export function MetaConnectionManagement({
   const [identityLabel, setIdentityLabel] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  /**
+   * Inline feedback per control, never one global line at the top of the page:
+   * an operator pressing Verify on the last card must see the server's error
+   * RIGHT THERE, without scrolling or guessing which card it belonged to.
+   */
+  const [feedback, setFeedback] = useState<Record<string, ActionFeedback>>({});
+  /**
+   * Locally visible projections of successful actions. `router.refresh()` will
+   * later replace them with server state, but the card must not keep claiming
+   * the old state while that round-trip is in flight.
+   */
+  const [connectionOverrides, setConnectionOverrides] = useState<
+    Record<string, Partial<MetaConnectionEntry>>
+  >({});
   /**
    * The open viewer's ticket, or null when no viewer is open.
    *
@@ -195,6 +295,40 @@ export function MetaConnectionManagement({
   >({});
   const editing = connections.find((connection) => connection.id === editingId);
 
+  /** The row as the operator should see it after this session's successes. */
+  function viewOf(connection: MetaConnectionEntry): MetaConnectionEntry {
+    return { ...connection, ...(connectionOverrides[connection.id] ?? {}) };
+  }
+
+  function beginAction(key: string, pending: string) {
+    setFeedback((current) => ({
+      ...current,
+      [key]: { pending, message: null, tone: null },
+    }));
+  }
+
+  function succeedAction(key: string, message: string) {
+    setFeedback((current) => ({
+      ...current,
+      [key]: { pending: null, message, tone: "success" },
+    }));
+  }
+
+  /** Every failure of every action goes through here — no silent branches. */
+  function failAction(key: string, error: string | undefined, fallback: string) {
+    setFeedback((current) => ({
+      ...current,
+      [key]: { pending: null, message: error || fallback, tone: "error" },
+    }));
+  }
+
+  function overrideConnection(id: string, patch: Partial<MetaConnectionEntry>) {
+    setConnectionOverrides((current) => ({
+      ...current,
+      [id]: { ...(current[id] ?? {}), ...patch },
+    }));
+  }
+
   /** Fold one browser action's outcome into the local runtime state. */
   function recordBrowserOutcome(
     connectionId: string,
@@ -210,7 +344,7 @@ export function MetaConnectionManagement({
 
   async function saveName() {
     setBusy(true);
-    setFeedback(null);
+    beginAction("form", t.metaConnectionsWorking);
     const result = creating
       ? await createMetaConnection({ name, identityLabel })
       : editing
@@ -222,20 +356,27 @@ export function MetaConnectionManagement({
       setEditingId(null);
       setName("");
       setIdentityLabel("");
-      setFeedback(t.metaConnectionsSaved);
+      succeedAction("form", t.metaConnectionsSaved);
       router.refresh();
     } else {
-      setFeedback(result.error || t.metaConnectionsInvalidName);
+      failAction("form", result.error, t.metaConnectionsInvalidName);
     }
   }
 
   async function disconnect(connection: MetaConnectionEntry) {
     if (!window.confirm(t.metaConnectionsConfirmDisconnect)) return;
     setBusy(true);
+    const key = `actions:${connection.id}`;
+    beginAction(key, t.metaConnectionsWorking);
     const result = await disconnectMetaConnection(connection.id);
     setBusy(false);
-    setFeedback(result.ok ? t.metaConnectionsDisconnected : result.error);
-    if (result.ok) window.location.reload();
+    if (result.ok) {
+      overrideConnection(connection.id, { status: "disconnected" });
+      succeedAction(key, t.metaConnectionsDisconnected);
+      window.location.reload();
+    } else {
+      failAction(key, result.error, t.metaConnectionsError);
+    }
   }
 
   /**
@@ -243,15 +384,26 @@ export function MetaConnectionManagement({
    *
    * No confirmation and no page reload: it is the exact inverse of Disconnect,
    * it destroys nothing, and a reload would discard every other card's UI
-   * state for no reason. Failures surface on the same status line as the rest of
-   * the screen.
+   * state for no reason. Its result is shown inline on this card's action row.
    */
   async function reconnect(connection: MetaConnectionEntry) {
     setBusy(true);
+    const key = `actions:${connection.id}`;
+    beginAction(key, t.metaConnectionsWorking);
     const result = await reconnectMetaConnection(connection.id);
     setBusy(false);
-    setFeedback(result.ok ? t.metaConnectionsSaved : result.error || t.metaConnectionsError);
-    if (result.ok) router.refresh();
+    if (result.ok) {
+      // Reconnect reactivates the row but deliberately parks it back in the
+      // human-login workflow state; never claim readiness from it.
+      overrideConnection(connection.id, {
+        status: "unverified",
+        provisioningState: "awaiting_human_login",
+      });
+      succeedAction(key, t.metaConnectionsSaved);
+      router.refresh();
+    } else {
+      failAction(key, result.error, t.metaConnectionsError);
+    }
   }
 
   /**
@@ -263,27 +415,53 @@ export function MetaConnectionManagement({
    * destructive or session-affecting action, and a full reload would discard
    * the other cards' UI state for no reason.
    *
-   * Failures surface through the same `role="status"` feedback line the rest of
-   * the screen uses; this codebase has no toast system.
+   * Its result is shown inline in this card's reporting section, immediately
+   * beside the button that was pressed.
    */
   async function toggleReporting(connection: MetaConnectionEntry) {
-    const start = !connection.campaignReportingEnabled;
+    const start = !viewOf(connection).campaignReportingEnabled;
+    const key = `reporting:${connection.id}`;
     setReportingBusyId(connection.id);
-    setFeedback(null);
+    beginAction(key, t.metaConnectionsWorking);
     const result = start
       ? await startCampaignReporting(connection.id)
       : await stopCampaignReporting(connection.id);
     setReportingBusyId(null);
-    setFeedback(result.ok ? t.metaConnectionsSaved : result.error || t.metaConnectionsReportingFailed);
-    if (result.ok) router.refresh();
+    if (result.ok) {
+      overrideConnection(connection.id, { campaignReportingEnabled: start });
+      succeedAction(key, t.metaConnectionsSaved);
+      router.refresh();
+    } else {
+      failAction(key, result.error, t.metaConnectionsReportingFailed);
+    }
   }
 
-  async function changeAccount(connectionId: string, adAccountId: string, action: "link" | "unlink") {
+  async function changeAccount(
+    connection: MetaConnectionEntry,
+    adAccountId: string,
+    action: "link" | "unlink"
+  ) {
     setBusy(true);
-    const result = await setMetaConnectionAdAccount(connectionId, adAccountId, action);
+    const key = `accounts:${connection.id}`;
+    beginAction(key, t.metaConnectionsWorking);
+    const result = await setMetaConnectionAdAccount(connection.id, adAccountId, action);
     setBusy(false);
-    setFeedback(result.ok ? t.metaConnectionsSaved : result.error);
-    if (result.ok) window.location.reload();
+    if (result.ok) {
+      const current = viewOf(connection).adAccounts;
+      overrideConnection(connection.id, {
+        adAccounts:
+          action === "unlink"
+            ? current.filter((account) => account.id !== adAccountId)
+            : [
+                ...current,
+                ...unassignedAdAccounts.filter((account) => account.id === adAccountId),
+              ],
+      });
+      succeedAction(key, t.metaConnectionsSaved);
+      window.location.reload();
+    } else {
+      failAction(key, result.error, t.metaConnectionsError);
+    }
   }
 
   /**
@@ -291,12 +469,12 @@ export function MetaConnectionManagement({
    *
    * Authorization, MetaConnection resolution and profileId derivation all
    * happen server-side inside the action; this handler only orchestrates UI
-   * state. A failure is surfaced through the same `role="status"` feedback line
-   * the rest of the screen uses — there is no toast system in this codebase.
+   * state. Both outcomes appear inline in this card's browser section.
    */
   async function openBrowser(connection: MetaConnectionEntry) {
+    const key = `browser:${connection.id}`;
     setViewerBusyId(connection.id);
-    setFeedback(null);
+    beginAction(key, t.browserViewerPreparing);
     const result = await openMetaConnectionBrowser(connection.id);
     setViewerBusyId(null);
     if (result.ok) {
@@ -304,11 +482,12 @@ export function MetaConnectionManagement({
       // — readiness is untouched, because a browser being open says nothing
       // about whether this connection is verified.
       recordBrowserOutcome(connection.id, "opened");
+      succeedAction(key, result.value.reused ? t.browserViewerReused : t.browserViewerPrepared);
       setViewer(result.value);
     } else {
       // No state change: nothing was opened, so the last shown state stands.
       recordBrowserOutcome(connection.id, "failed");
-      setFeedback(result.error || t.browserViewerUnavailable);
+      failAction(key, result.error, t.browserViewerUnavailable);
     }
   }
 
@@ -332,10 +511,12 @@ export function MetaConnectionManagement({
   async function stopBrowser(connection: MetaConnectionEntry) {
     if (!window.confirm(t.browserViewerStopConfirm)) return;
     setBusy(true);
+    const key = `browser:${connection.id}`;
+    beginAction(key, t.metaConnectionsWorking);
     const result = await stopMetaConnectionBrowser(connection.id);
     setBusy(false);
-    setFeedback(result.ok ? t.browserViewerStopped : result.error);
     if (result.ok) {
+      succeedAction(key, t.browserViewerStopped);
       // A viewer for a stopped browser can no longer show anything useful.
       setViewer((current) =>
         current?.metaConnectionId === connection.id ? null : current
@@ -348,6 +529,7 @@ export function MetaConnectionManagement({
     } else {
       // Nothing was closed, so the indicator must not claim it was.
       recordBrowserOutcome(connection.id, "failed");
+      failAction(key, result.error, t.metaConnectionsError);
     }
   }
 
@@ -360,19 +542,32 @@ export function MetaConnectionManagement({
    * and press the button again.
    */
   async function verify(connection: MetaConnectionEntry) {
+    const key = `actions:${connection.id}`;
     setVerifyingId(connection.id);
-    setFeedback(null);
+    beginAction(key, t.metaConnectionsVerifying);
     const result = await verifyMetaConnectionBrowser(connection.id);
     setVerifyingId(null);
     if (result.ok) {
-      setFeedback(
+      // The server's result updates this card immediately; `refresh()` merely
+      // confirms it later. No session material is kept here — only readiness
+      // fields and a timestamp.
+      overrideConnection(connection.id, {
+        provisioningState: result.value.provisioningState,
+        lastVerifiedAt: result.value.lastVerifiedAt
+          ? new Date(result.value.lastVerifiedAt)
+          : null,
+      });
+      succeedAction(
+        key,
         result.value.handoffCaptured
-          ? t.metaConnectionsVerified
-          : t.metaConnectionsVerified
+          ? t.metaConnectionsVerifyHandoffSuccess
+          : t.metaConnectionsVerifySuccess
       );
       router.refresh();
     } else {
-      setFeedback(result.error);
+      // Every failure has a line NEXT TO THE BUTTON, with a translated
+      // fallback so an empty server message can never mean "nothing happened".
+      failAction(key, result.error, t.metaConnectionsError);
     }
   }
 
@@ -414,10 +609,9 @@ export function MetaConnectionManagement({
               {t.metaConnectionsCancel}
             </Button>
           </div>
+          <FeedbackLine state={feedbackFor(feedback, "form")} testId="meta-connection-form-feedback" />
         </section>
       )}
-
-      {feedback && <p role="status" className="text-t-1 text-muted-foreground">{feedback}</p>}
 
       {connections.length === 0 ? (
         <div className="flex h-40 items-center justify-center rounded-lg border border-dashed bg-muted/40 text-t-1 text-muted-foreground">
@@ -425,24 +619,42 @@ export function MetaConnectionManagement({
         </div>
       ) : (
         <div className="grid gap-(--s-4) lg:grid-cols-2">
-          {connections.map((connection) => (
+          {connections.map((connection) => {
+            const view = viewOf(connection);
+            const ready = isConnectionVerified(view);
+            const collecting = view.campaignReportingEnabled && ready && view.adAccounts.length > 0;
+            const lastJob = latestCollection(view, lastCollections);
+            return (
             <article key={connection.id} className="flex flex-col gap-(--s-4) rounded-lg border bg-card p-(--s-4)">
               <div className="flex items-start justify-between gap-(--s-3)">
                 <div className="flex min-w-0 flex-col gap-(--s-1)">
-                  <h2 className="font-semibold">{connection.name}</h2>
-                  {connection.identityLabel && <span className="text-t-1 text-muted-foreground">{connection.identityLabel}</span>}
-                  <span className="text-t-2 text-muted-foreground" dir="ltr">{connection.profileId}</span>
+                  <h2 className="font-semibold">{view.name}</h2>
+                  {view.identityLabel && <span className="text-t-1 text-muted-foreground">{view.identityLabel}</span>}
+                  <span className="text-t-2 text-muted-foreground" dir="ltr">{view.profileId}</span>
                 </div>
-                <span className={`shrink-0 rounded-full px-(--s-2) py-(--s-05) text-t-2 font-medium ${badgeTone(connection)}`}>
-                  {badgeLabel(connection, t)}
+                <span className={`shrink-0 rounded-full px-(--s-2) py-(--s-05) text-t-2 font-medium ${badgeTone(view)}`}>
+                  {badgeLabel(view, t)}
                 </span>
               </div>
               <p className="text-t-1 text-muted-foreground">
-                {t.metaConnectionsLastVerified}: {connection.lastVerifiedAt ? formatDateTime(lang, connection.lastVerifiedAt) : t.metaConnectionsNeverVerified}
+                {t.metaConnectionsLastVerified}: {view.lastVerifiedAt ? formatDateTime(lang, view.lastVerifiedAt) : t.metaConnectionsNeverVerified}
               </p>
-              {connection.status === "unverified" && !isConnectionVerified(connection) && (
-                <p className="text-t-2 text-muted-foreground">{t.metaConnectionsVerifyingHint}</p>
-              )}
+              {/*
+                Connection readiness is DERIVED with the shared helper, never
+                stored or inferred from the reporting switch. It says WHY it is
+                not ready so "Running" can no longer masquerade as "collecting".
+              */}
+              <section
+                className="flex flex-col gap-(--s-1)"
+                data-testid={`meta-connection-readiness-${view.id}`}
+              >
+                <p className="text-t-1 text-muted-foreground">
+                  {t.metaConnectionsReadinessTitle}: {ready ? t.metaConnectionsReadinessReady : t.metaConnectionsReadinessNotReady}
+                </p>
+                {!ready && (
+                  <p className="text-t-2 text-muted-foreground">{notReadyReason(view, t)}</p>
+                )}
+              </section>
               {/*
                 Browser runtime — a THIRD, independent indicator.
 
@@ -474,6 +686,10 @@ export function MetaConnectionManagement({
                   </span>
                 </div>
                 <p className="text-t-2 text-muted-foreground">{t.metaConnectionsBrowserHint}</p>
+                <FeedbackLine
+                  state={feedbackFor(feedback, `browser:${view.id}`)}
+                  testId={`meta-connection-browser-feedback-${view.id}`}
+                />
               </section>
               {/*
                 Campaign Reporting — a THIRD, independent indicator.
@@ -484,21 +700,21 @@ export function MetaConnectionManagement({
                 operator sees: connection state, verification, then collection
                 intent — and the labels, not the colours, tell them apart.
 
-                Deliberately available for a disconnected connection too:
-                reporting is intent, so an operator must still be able to set it
-                while a connection is down and have it honoured later.
-              */}
+                 Deliberately available for a disconnected connection too:
+                 reporting is intent, so an operator must still be able to set it
+                 while a connection is down and have it honoured later.
+               */}
               <section
                 className="flex flex-col gap-(--s-2) rounded-md border bg-muted/30 p-(--s-3)"
-                data-testid={`meta-connection-reporting-${connection.id}`}
+                data-testid={`meta-connection-reporting-${view.id}`}
               >
                 <div className="flex items-center justify-between gap-(--s-2)">
                   <h3 className="text-t-1 font-medium">{t.metaConnectionsReportingTitle}</h3>
                   <span
-                    className={`shrink-0 rounded-full px-(--s-2) py-(--s-05) text-t-2 font-medium ${reportingBadgeTone(connection.campaignReportingEnabled)}`}
+                    className={`shrink-0 rounded-full px-(--s-2) py-(--s-05) text-t-2 font-medium ${reportingBadgeTone(view.campaignReportingEnabled)}`}
                     data-testid="meta-connection-reporting-badge"
                   >
-                    {connection.campaignReportingEnabled
+                    {view.campaignReportingEnabled
                       ? t.metaConnectionsReportingRunning
                       : t.metaConnectionsReportingStopped}
                   </span>
@@ -511,22 +727,62 @@ export function MetaConnectionManagement({
                   disabled={reportingBusyId !== null}
                   onClick={() => toggleReporting(connection)}
                 >
-                  {connection.campaignReportingEnabled
+                  {view.campaignReportingEnabled
                     ? t.metaConnectionsReportingStop
                     : t.metaConnectionsReportingStart}
                 </Button>
+                <FeedbackLine
+                  state={feedbackFor(feedback, `reporting:${view.id}`)}
+                  testId={`meta-connection-reporting-feedback-${view.id}`}
+                />
+              </section>
+              {/*
+                The honest answer to "is anything actually being collected?".
+                This is DERIVED from intent AND readiness AND a linked ad
+                account — the same three things the scheduler gate requires —
+                and is deliberately shown separately from the intent badge.
+              */}
+              <section
+                className="flex flex-col gap-(--s-2) rounded-md border bg-muted/30 p-(--s-3)"
+                data-testid={`meta-connection-collection-${view.id}`}
+              >
+                <h3 className="text-t-1 font-medium">{t.metaConnectionsCollectionTitle}</h3>
+                <p
+                  className="text-t-1 text-muted-foreground"
+                  data-testid={`meta-connection-collecting-${view.id}`}
+                >
+                  {collecting ? t.metaConnectionsCollectingYes : t.metaConnectionsCollectingNo}
+                </p>
+                {view.campaignReportingEnabled && !ready && (
+                  <p className="text-t-2 text-destructive">{t.metaConnectionsNotCollectingWarning}</p>
+                )}
+                {view.campaignReportingEnabled && ready && view.adAccounts.length === 0 && (
+                  <p className="text-t-2 text-muted-foreground">{t.metaConnectionsNoLinkedAccountsWarning}</p>
+                )}
+                <p
+                  className="text-t-2 text-muted-foreground"
+                  data-testid={`meta-connection-last-collection-${view.id}`}
+                >
+                  {lastJob
+                    ? tpl(t.metaConnectionsLastCollectionAt, {
+                        label: t.metaConnectionsLastCollection,
+                        status: collectionStatusLabel(lastJob.status, t),
+                        time: formatDateTime(lang, new Date(lastJob.startedAt)),
+                      })
+                    : `${t.metaConnectionsLastCollection}: ${t.metaConnectionsLastCollectionNever}`}
+                </p>
               </section>
               <section className="flex flex-col gap-(--s-2)">
                 <h3 className="text-t-1 font-medium">
-                  {t.metaConnectionsAdAccounts} ({formatNumber(lang, connection.adAccounts.length)})
+                  {t.metaConnectionsAdAccounts} ({formatNumber(lang, view.adAccounts.length)})
                 </h3>
-                {connection.adAccounts.length > 0 ? (
+                {view.adAccounts.length > 0 ? (
                   <ul className="flex flex-col gap-(--s-2)">
-                    {connection.adAccounts.map((account) => (
+                    {view.adAccounts.map((account) => (
                       <li key={account.id} className="flex items-center justify-between gap-(--s-2) rounded-md bg-muted/40 px-(--s-3) py-(--s-2) text-t-1">
                         <span>{account.name}{account.metaAdAccountId ? ` · ${account.metaAdAccountId}` : ""}</span>
-                        {connection.status === "unverified" && (
-                          <Button variant="outline" size="sm" disabled={busy} onClick={() => changeAccount(connection.id, account.id, "unlink")}>
+                        {view.status === "unverified" && (
+                          <Button variant="outline" size="sm" disabled={busy} onClick={() => changeAccount(connection, account.id, "unlink")}>
                             {t.metaConnectionsUnlinkAccount}
                           </Button>
                         )}
@@ -534,9 +790,9 @@ export function MetaConnectionManagement({
                     ))}
                   </ul>
                 ) : <p className="text-t-1 text-muted-foreground">—</p>}
-                {connection.status === "unverified" && unassignedAdAccounts.length > 0 && (
+                {view.status === "unverified" && unassignedAdAccounts.length > 0 && (
                   <div className="flex gap-(--s-2)">
-                    <select id={`meta-account-${connection.id}`} className="h-9 min-w-0 flex-1 rounded-md border border-border bg-background px-(--s-3) text-t-1">
+                    <select id={`meta-account-${view.id}`} className="h-9 min-w-0 flex-1 rounded-md border border-border bg-background px-(--s-3) text-t-1">
                       {unassignedAdAccounts.map((account) => (
                         <option key={account.id} value={account.id}>
                           {account.name}{account.metaAdAccountId ? ` · ${account.metaAdAccountId}` : ""}
@@ -544,78 +800,90 @@ export function MetaConnectionManagement({
                       ))}
                     </select>
                     <Button variant="outline" disabled={busy} onClick={() => {
-                      const select = document.getElementById(`meta-account-${connection.id}`) as HTMLSelectElement | null;
-                      if (select?.value) changeAccount(connection.id, select.value, "link");
+                      const select = document.getElementById(`meta-account-${view.id}`) as HTMLSelectElement | null;
+                      if (select?.value) changeAccount(connection, select.value, "link");
                     }}>
                       {t.metaConnectionsLinkAccount}
                     </Button>
                   </div>
                 )}
-                {connection.status === "unverified" && unassignedAdAccounts.length === 0 && connection.adAccounts.length === 0 && (
+                {view.status === "unverified" && unassignedAdAccounts.length === 0 && view.adAccounts.length === 0 && (
                   <p className="text-t-1 text-muted-foreground">{t.metaConnectionsNoUnassignedAccounts}</p>
                 )}
+                <FeedbackLine
+                  state={feedbackFor(feedback, `accounts:${view.id}`)}
+                  testId={`meta-connection-accounts-feedback-${view.id}`}
+                />
               </section>
-              <div className="mt-auto flex flex-wrap gap-(--s-2)">
-                {/*
-                  A disconnected connection has no usable Meta session, and the
-                  server refuses to open a browser for one
-                  (`meta-connection-browser.ts`). Leaving Open Browser enabled
-                  would be a control that always fails, so it is disabled and
-                  explains why rather than silently doing nothing. Everything
-                  else about this card is unchanged.
-                */}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={busy || viewerBusyId !== null || connection.status === "disconnected"}
-                  title={connection.status === "disconnected" ? t.metaConnectionsVerifyingHint : undefined}
-                  onClick={() => openBrowser(connection)}
-                >
-                  {viewerBusyId === connection.id ? t.browserViewerPreparing : t.browserViewerOpen}
-                </Button>
-                <Button variant="outline" size="sm" disabled={busy} onClick={() => { setCreating(false); setEditingId(connection.id); setName(connection.name); setIdentityLabel(connection.identityLabel ?? ""); }}>
-                  {t.metaConnectionsEdit}
-                </Button>
-                {connection.status === "unverified" && (
-                  <>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={busy || verifyingId !== null}
-                      onClick={() => verify(connection)}
-                    >
-                      {verifyingId === connection.id ? t.metaConnectionsVerifying : t.metaConnectionsVerify}
-                    </Button>
-                    <Button variant="outline" size="sm" disabled={busy} onClick={() => stopBrowser(connection)}>
-                      {t.browserViewerStop}
-                    </Button>
-                    <Button variant="outline" size="sm" disabled={busy} className="text-destructive hover:text-destructive" onClick={() => disconnect(connection)}>
-                      {t.metaConnectionsDisconnect}
-                    </Button>
-                  </>
-                )}
-                {/*
-                  Reconnect is the only way out of `disconnected`, which is a
-                  one-way latch in the domain model. It reactivates the row
-                  (`status` back to `unverified`) AND moves `provisioningState`
-                  to `awaiting_human_login` — deliberately, so a reactivated
-                  connection is never treated as verified again without a human
-                  doing it. The verification timestamp, browser profile and
-                  Campaign Reporting intent are all left exactly as they were.
-                */}
-                {connection.status === "disconnected" && (
+              <div className="mt-auto flex flex-col gap-(--s-2)">
+                <div className="flex flex-wrap gap-(--s-2)">
+                  {/*
+                    A disconnected connection has no usable Meta session, and the
+                    server refuses to open a browser for one
+                    (`meta-connection-browser.ts`). Leaving Open Browser enabled
+                    would be a control that always fails, so it is disabled and
+                    explains why rather than silently doing nothing. Everything
+                    else about this card is unchanged.
+                  */}
                   <Button
                     variant="outline"
                     size="sm"
-                    disabled={busy}
-                    onClick={() => reconnect(connection)}
+                    disabled={busy || viewerBusyId !== null || view.status === "disconnected"}
+                    title={view.status === "disconnected" ? t.metaConnectionsVerifyingHint : undefined}
+                    onClick={() => openBrowser(connection)}
                   >
-                    {t.metaConnectionsReconnect}
+                    {viewerBusyId === connection.id ? t.browserViewerPreparing : t.browserViewerOpen}
                   </Button>
-                )}
+                  <Button variant="outline" size="sm" disabled={busy} onClick={() => { setCreating(false); setEditingId(connection.id); setName(view.name); setIdentityLabel(view.identityLabel ?? ""); }}>
+                    {t.metaConnectionsEdit}
+                  </Button>
+                  {view.status === "unverified" && (
+                    <>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={busy || verifyingId !== null}
+                        onClick={() => verify(connection)}
+                      >
+                        {verifyingId === connection.id ? t.metaConnectionsVerifying : t.metaConnectionsVerify}
+                      </Button>
+                      <Button variant="outline" size="sm" disabled={busy} onClick={() => stopBrowser(connection)}>
+                        {t.browserViewerStop}
+                      </Button>
+                      <Button variant="outline" size="sm" disabled={busy} className="text-destructive hover:text-destructive" onClick={() => disconnect(connection)}>
+                        {t.metaConnectionsDisconnect}
+                      </Button>
+                    </>
+                  )}
+                  {/*
+                    Reconnect is the only way out of `disconnected`, which is a
+                    one-way latch in the domain model. It reactivates the row
+                    (`status` back to `unverified`) AND moves `provisioningState`
+                    to `awaiting_human_login` — deliberately, so a reactivated
+                    connection is never treated as verified again without a human
+                    doing it. The verification timestamp, browser profile and
+                    Campaign Reporting intent are all left exactly as they were.
+                  */}
+                  {view.status === "disconnected" && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => reconnect(connection)}
+                    >
+                      {t.metaConnectionsReconnect}
+                    </Button>
+                  )}
+                </div>
+                {/* Inline, per-card result — the fix for the invisible Verify error. */}
+                <FeedbackLine
+                  state={feedbackFor(feedback, `actions:${view.id}`)}
+                  testId={`meta-connection-actions-feedback-${view.id}`}
+                />
               </div>
             </article>
-          ))}
+            );
+          })}
         </div>
       )}
 

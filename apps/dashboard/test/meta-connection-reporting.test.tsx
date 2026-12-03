@@ -23,13 +23,16 @@ import "./setup";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
-import type { MetaConnectionEntry } from "@/lib/meta-connections";
+import type { LastCollectionEntry, MetaConnectionEntry } from "@/lib/meta-connections";
 import { LanguageProvider } from "@/components/layout/language-provider";
 import { DASHBOARD_STRINGS, type AppLanguage } from "@/lib/i18n/strings";
-import { mount, flush, settle } from "./dom-harness";
+import { mount, flush, settle, act } from "./dom-harness";
+import type { AdAccount } from "@repo/shared";
+import { tpl } from "@/lib/i18n/strings";
 
 const ORIGINAL_DATABASE_PATH = process.env.DATABASE_PATH;
 const ORIGINAL_PROVIDER = process.env.DATABASE_PROVIDER;
@@ -91,14 +94,22 @@ function connection(
 
 async function renderManagement(
   connections: MetaConnectionEntry[],
-  lang: AppLanguage = "fa"
+  lang: AppLanguage = "fa",
+  options: {
+    lastCollections?: Readonly<Record<string, LastCollectionEntry>>;
+    unassignedAdAccounts?: AdAccount[];
+  } = {}
 ) {
   const { MetaConnectionManagement } = await componentModule;
   const { router, refreshes } = makeRouter();
   const harness = await mount(
     <AppRouterContext.Provider value={router as never}>
       <LanguageProvider lang={lang}>
-        <MetaConnectionManagement connections={connections} unassignedAdAccounts={[]} />
+        <MetaConnectionManagement
+          connections={connections}
+          unassignedAdAccounts={options.unassignedAdAccounts ?? []}
+          lastCollections={options.lastCollections}
+        />
       </LanguageProvider>
     </AppRouterContext.Provider>
   );
@@ -448,5 +459,396 @@ test("reconnected ui: the awaiting-login hint is shown, not the verified badge",
     );
   } finally {
     await harness.cleanup();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Inline action feedback + honest derived collection status
+// ---------------------------------------------------------------------------
+
+function adAccountFixture(id: string, metaConnectionId: string | null): AdAccount {
+  const now = new Date("2026-08-15T12:00:00.000Z");
+  return {
+    id,
+    clientId: "client-1",
+    name: `Account ${id}`,
+    status: "connected",
+    source: "playwright",
+    metaAdAccountId: null,
+    metaConnectionId,
+    createdAt: now,
+  };
+}
+
+function inlineFeedback(container: Element, testId: string): string | null {
+  return (
+    container.querySelector(`[data-testid="${testId}"]`)?.textContent?.trim() ?? null
+  );
+}
+
+function buttonWithLabel(container: Element, label: string): HTMLButtonElement {
+  const button = [...container.querySelectorAll("button")].find(
+    (candidate) => candidate.textContent!.trim() === label
+  );
+  assert.ok(button, `expected a button labelled "${label}"`);
+  return button as HTMLButtonElement;
+}
+
+test("verify ui: a Verify failure is shown INLINE with a pending state, and persists", async () => {
+  const t = DASHBOARD_STRINGS.en;
+  const { harness, refreshes } = await renderManagement(
+    [
+      connection({
+        id: "verify-fail",
+        campaignReportingEnabled: true,
+        provisioningState: "awaiting_human_login",
+        lastVerifiedAt: null,
+        adAccounts: [adAccountFixture("acc-1", "verify-fail")],
+      }),
+    ],
+    "en"
+  );
+  try {
+    const verify = buttonWithLabel(harness.container, t.metaConnectionsVerify);
+
+    // The click commits a pending line BEFORE the server action settles.
+    act(() => {
+      verify.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    assert.equal(
+      inlineFeedback(harness.container, "meta-connection-actions-feedback-verify-fail"),
+      t.metaConnectionsVerifying,
+      "the button's pending state is visible next to it"
+    );
+
+    await settle();
+    // No session in this harness: the real action refuses, and its own message
+    // must appear where the operator clicked — not in a distant global line.
+    assert.equal(
+      inlineFeedback(harness.container, "meta-connection-actions-feedback-verify-fail"),
+      "ابتدا وارد شوید."
+    );
+    await settle(20);
+    assert.equal(
+      inlineFeedback(harness.container, "meta-connection-actions-feedback-verify-fail"),
+      "ابتدا وارد شوید.",
+      "the failure persists until the next action"
+    );
+    assert.equal(
+      buttonWithLabel(harness.container, t.metaConnectionsVerify).disabled,
+      false,
+      "and the button is usable again"
+    );
+    assert.deepEqual(refreshes, [], "a failure must not claim fresh server state");
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("verify ui: every failing action on this screen has its own inline error line", async () => {
+  const t = DASHBOARD_STRINGS.en;
+  const originalConfirm = window.confirm;
+  window.confirm = () => true;
+  try {
+    const live = connection({ id: "all-actions", campaignReportingEnabled: false });
+    const down = connection({ id: "all-actions-down", status: "disconnected" });
+    const { harness } = await renderManagement([live, down], "en", {
+      unassignedAdAccounts: [adAccountFixture("unassigned-1", null)],
+    });
+    try {
+      const cases: Array<[string, string]> = [
+        [t.metaConnectionsReportingStart, "meta-connection-reporting-feedback-all-actions"],
+        [t.browserViewerOpen, "meta-connection-browser-feedback-all-actions"],
+        [t.browserViewerStop, "meta-connection-browser-feedback-all-actions"],
+        [t.metaConnectionsDisconnect, "meta-connection-actions-feedback-all-actions"],
+        [t.metaConnectionsVerify, "meta-connection-actions-feedback-all-actions"],
+        [t.metaConnectionsReconnect, "meta-connection-actions-feedback-all-actions-down"],
+        [t.metaConnectionsLinkAccount, "meta-connection-accounts-feedback-all-actions"],
+      ];
+      for (const [label, testId] of cases) {
+        await flush(() => {
+          buttonWithLabel(harness.container, label).dispatchEvent(
+            new MouseEvent("click", { bubbles: true })
+          );
+        });
+        await settle();
+        assert.equal(
+          inlineFeedback(harness.container, testId),
+          "ابتدا وارد شوید.",
+          `${label} surfaces its error next to its own control`
+        );
+      }
+      // The create/save form is the remaining action that can fail.
+      await flush(() => {
+        buttonWithLabel(harness.container, t.metaConnectionsCreate).dispatchEvent(
+          new MouseEvent("click", { bubbles: true })
+        );
+      });
+      const nameInput = harness.container.querySelector(
+        'input[placeholder="' + t.metaConnectionsNamePlaceholder + '"]'
+      ) as HTMLInputElement;
+      await flush(() => {
+        nameInput.value = "New connection";
+      });
+      await flush(() => {
+        buttonWithLabel(harness.container, t.metaConnectionsSave).dispatchEvent(
+          new MouseEvent("click", { bubbles: true })
+        );
+      });
+      await settle();
+      assert.equal(
+        inlineFeedback(harness.container, "meta-connection-form-feedback"),
+        "ابتدا وارد شوید.",
+        "Save surfaces its error in the form it belongs to"
+      );
+    } finally {
+      await harness.cleanup();
+    }
+  } finally {
+    window.confirm = originalConfirm;
+  }
+});
+
+test("collection status ui: Running + not ready says No and explains the next action", async () => {
+  const t = DASHBOARD_STRINGS.en;
+  const { harness } = await renderManagement(
+    [
+      connection({
+        id: "stale-running",
+        campaignReportingEnabled: true,
+        provisioningState: "awaiting_human_login",
+        lastVerifiedAt: null,
+        adAccounts: [adAccountFixture("acc-2", "stale-running")],
+      }),
+    ],
+    "en"
+  );
+  try {
+    const card = harness.container;
+    assert.equal(
+      inlineFeedback(card, "meta-connection-collecting-stale-running"),
+      t.metaConnectionsCollectingNo
+    );
+    const collection = card.querySelector(
+      '[data-testid="meta-connection-collection-stale-running"]'
+    )!.textContent!;
+    assert.ok(
+      collection.includes(t.metaConnectionsNotCollectingWarning),
+      "the warning spells out the next action"
+    );
+    assert.ok(collection.includes("Ads Manager Campaigns page"), "technical term kept in English");
+    assert.ok(!collection.includes("Collecting automatically: Yes"));
+
+    const readiness = card.querySelector(
+      '[data-testid="meta-connection-readiness-stale-running"]'
+    )!.textContent!;
+    assert.ok(readiness.includes(t.metaConnectionsReadinessNotReady));
+    assert.ok(
+      readiness.includes(
+        tpl(t.metaConnectionsNotReadyProvisioning, { state: "awaiting_human_login" })
+      ),
+      "the reason names the provisioning state"
+    );
+    assert.ok(
+      !card.textContent!.includes("independent of the connection"),
+      "the misleading wording is gone"
+    );
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("collection status ui: ready + Running + linked account says Yes with the last job", async () => {
+  const t = DASHBOARD_STRINGS.en;
+  const { harness } = await renderManagement(
+    [
+      connection({
+        id: "healthy",
+        campaignReportingEnabled: true,
+        provisioningState: "connected",
+        lastVerifiedAt: new Date("2026-08-01T00:00:00.000Z"),
+        adAccounts: [adAccountFixture("acc-3", "healthy")],
+      }),
+    ],
+    "en",
+    {
+      lastCollections: {
+        "acc-3": {
+          adAccountId: "acc-3",
+          status: "failed",
+          startedAt: "2026-08-14T10:11:12.000Z",
+        },
+      },
+    }
+  );
+  try {
+    assert.equal(
+      inlineFeedback(harness.container, "meta-connection-collecting-healthy"),
+      t.metaConnectionsCollectingYes
+    );
+    const last = inlineFeedback(
+      harness.container,
+      "meta-connection-last-collection-healthy"
+    )!;
+    assert.ok(last.includes(t.metaConnectionsJobStatusFailed), "job status is shown");
+    assert.ok(!last.includes(t.metaConnectionsLastCollectionNever));
+    assert.ok(last.includes(t.metaConnectionsLastCollection));
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("collection status ui: Stopped stays No, and intent and readiness are separate", async () => {
+  const t = DASHBOARD_STRINGS.en;
+  const { harness } = await renderManagement(
+    [
+      connection({
+        id: "stopped-ready",
+        campaignReportingEnabled: false,
+        provisioningState: "connected",
+        lastVerifiedAt: new Date("2026-08-01T00:00:00.000Z"),
+        adAccounts: [adAccountFixture("acc-4", "stopped-ready")],
+      }),
+    ],
+    "en"
+  );
+  try {
+    const collection = harness.container.querySelector(
+      '[data-testid="meta-connection-collection-stopped-ready"]'
+    )!.textContent!;
+    assert.equal(reportingBadge(harness.container, "stopped-ready"), t.metaConnectionsReportingStopped);
+    assert.ok(collection.includes(t.metaConnectionsCollectingNo));
+    assert.ok(!collection.includes(t.metaConnectionsNotCollectingWarning));
+    assert.ok(
+      harness.container
+        .querySelector('[data-testid="meta-connection-readiness-stopped-ready"]')!
+        .textContent!.includes(t.metaConnectionsReadinessReady)
+    );
+    assert.ok(
+      collection.includes(t.metaConnectionsLastCollectionNever),
+      "no job means Never, not a guessed status"
+    );
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("collection status ui: the Persian warning keeps Ads Manager in English", async () => {
+  const t = DASHBOARD_STRINGS.fa;
+  const { harness } = await renderManagement(
+    [
+      connection({
+        id: "fa-stale",
+        campaignReportingEnabled: true,
+        provisioningState: "awaiting_human_login",
+        lastVerifiedAt: null,
+        adAccounts: [adAccountFixture("acc-5", "fa-stale")],
+      }),
+    ],
+    "fa"
+  );
+  try {
+    const collection = harness.container.querySelector(
+      '[data-testid="meta-connection-collection-fa-stale"]'
+    )!.textContent!;
+    assert.ok(collection.includes(t.metaConnectionsNotCollectingWarning));
+    assert.ok(collection.includes("Ads Manager"));
+    assert.ok(collection.includes(t.metaConnectionsCollectingNo));
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("readiness reasons: plain words for each way a connection can be unready", async () => {
+  const { notReadyReason } = await componentModule;
+  const t = DASHBOARD_STRINGS.en;
+  const now = new Date("2026-08-15T12:00:00.000Z");
+  assert.equal(
+    notReadyReason(connection({ id: "a", status: "disconnected" }), t),
+    t.metaConnectionsNotReadyDisconnected
+  );
+  assert.equal(
+    notReadyReason(
+      connection({ id: "b", provisioningState: "awaiting_human_login" }),
+      t
+    ),
+    tpl(t.metaConnectionsNotReadyProvisioning, { state: "awaiting_human_login" })
+  );
+  assert.equal(
+    notReadyReason(
+      connection({ id: "c", provisioningState: "connected", lastVerifiedAt: null }),
+      t
+    ),
+    tpl(t.metaConnectionsNotReadyNeverVerified, { state: "connected" })
+  );
+  assert.ok(now instanceof Date);
+});
+
+test("status helpers: feedback lookup and latest-job selection", async () => {
+  const { feedbackFor, latestCollection } = await componentModule;
+  assert.deepEqual(feedbackFor({}, "missing"), {
+    pending: null,
+    message: null,
+    tone: null,
+  });
+  const success = {
+    pending: null,
+    message: "done",
+    tone: "success" as const,
+  };
+  assert.equal(feedbackFor({ key: success }, "key"), success);
+
+  const conn = connection({
+    id: "multi",
+    adAccounts: [
+      adAccountFixture("old", "multi"),
+      adAccountFixture("new", "multi"),
+    ],
+  });
+  const picked = latestCollection(conn, {
+    old: { adAccountId: "old", status: "failed", startedAt: "2026-08-10T00:00:00.000Z" },
+    new: { adAccountId: "new", status: "success", startedAt: "2026-08-14T00:00:00.000Z" },
+  });
+  assert.equal(picked?.adAccountId, "new", "the most recent job wins across linked accounts");
+});
+
+test("management data: last collection comes from the existing job repository", async () => {
+  const { openDatabase, runMigrations } = await import("@repo/database");
+  const { getMetaConnectionManagementData } = await import("@/lib/meta-connections");
+  const { getRepositories } = await import("@/lib/db");
+  const db = openDatabase(":memory:");
+  try {
+    runMigrations(db);
+    const repos = getRepositories(db);
+    const pkg = await repos.packageRepository.create({
+      name: "Plan", description: "Plan", code: "plan", collectionFrequency: 1,
+      maxAdAccounts: null, maxCampaigns: null, retentionDays: null,
+      defaultVisibleKpis: [],
+      features: { charts: false, dataExport: false, advancedReporting: false },
+      pricingDefaults: {}, metricThresholds: {},
+    });
+    const client = await repos.clientRepository.create({
+      name: "Client", businessType: "E-commerce", contactEmail: "client@example.invalid",
+      packageId: pkg.id, isActive: true,
+    });
+    const metaConnection = await repos.metaConnectionRepository.create({
+      name: "Connection", identityLabel: null, profileId: randomUUID(),
+    });
+    const account = await repos.adAccountRepository.create({
+      clientId: client.id, name: "Account", status: "connected", source: "playwright",
+      metaAdAccountId: null, metaConnectionId: metaConnection.id,
+    });
+    const job = await repos.collectorJobRepository.start(account.id, "playwright");
+    const completed = await repos.collectorJobRepository.complete(job.id, "failed", "boom");
+
+    const data = await getMetaConnectionManagementData(db);
+    assert.deepEqual(data.lastCollections[account.id], {
+      adAccountId: account.id,
+      status: "failed",
+      startedAt: job.startedAt.toISOString(),
+    });
+    assert.equal(completed.status, "failed");
+  } finally {
+    db.close();
   }
 });

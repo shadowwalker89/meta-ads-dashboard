@@ -17,6 +17,7 @@ export default async function AdminMetaConnectionsPage() {
       <MetaConnectionManagement
         connections={data.connections}
         unassignedAdAccounts={data.unassignedAdAccounts}
+        lastCollections={data.lastCollections}
       />
     </div>
   );

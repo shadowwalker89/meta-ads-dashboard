@@ -1233,3 +1233,157 @@ test("campaign identity: a scrape failure marks the job FAILED, and \"No data\" 
 
   h.db.close();
 });
+
+// ---------------------------------------------------------------------------
+// Diagnosable skips (diagnosis ONLY — the eligibility gate above is unchanged)
+// ---------------------------------------------------------------------------
+
+function captureConsole() {
+  const logs: string[] = [];
+  const warnings: string[] = [];
+  const originalLog = console.log;
+  const originalWarn = console.warn;
+  console.log = (...args: unknown[]) => {
+    logs.push(args.map(String).join(" "));
+  };
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(" "));
+  };
+  return {
+    logs,
+    warnings,
+    restore() {
+      console.log = originalLog;
+      console.warn = originalWarn;
+    },
+  };
+}
+
+test("scheduler: skippedReasons counts every reason and warns only for Running-but-not-ready", async () => {
+  const h = await harness();
+  const pkg = await seedPackage(h.packageRepository, { collectionFrequency: 1 });
+  const client = await seedClient(h.clientRepository, pkg.id, "Client With A Long Name");
+
+  // (1) Eligible + due, and (2) eligible but not yet due.
+  await seedAdAccount(h.adAccountRepository, client.id, "Due account");
+  const notDue = await seedAdAccount(h.adAccountRepository, client.id, "Not due account");
+  insertJob(h.db, notDue.id, iso(1));
+
+  // (3) Reporting Stopped: quiet, intentional.
+  const stopped = await h.metaConnectionRepository.create({
+    name: "Stopped connection", identityLabel: null, profileId: randomUUID(),
+  });
+  await h.metaConnectionRepository.updateProvisioningState(stopped.id, "connected", VERIFIED_AT);
+  await seedAdAccount(h.adAccountRepository, client.id, "Stopped account", stopped.id);
+
+  // (4) Reporting Running but awaiting human login after a reconnect: the
+  // actionable case that silently collected nothing for 15 days.
+  const notReady = await h.metaConnectionRepository.create({
+    name: "Reconnected connection", identityLabel: null, profileId: randomUUID(),
+  });
+  await h.metaConnectionRepository.updateProvisioningState(notReady.id, "awaiting_human_login");
+  await h.metaConnectionRepository.updateCampaignReporting(notReady.id, true);
+  const notReadyAccount = await seedAdAccount(
+    h.adAccountRepository, client.id, "Not ready account", notReady.id
+  );
+
+  // (5) No connection link at all.
+  await seedAdAccount(h.adAccountRepository, client.id, "Unlinked account", null);
+
+  const captured = captureConsole();
+  try {
+    const result = await h.scheduler.runDueCollections(REF);
+    assert.equal(result.evaluated, 5);
+    assert.equal(result.collected, 1);
+    assert.equal(result.skipped, 4, "backward-compatible counter is unchanged");
+    assert.deepEqual(result.skippedReasons, {
+      no_connection: 1,
+      connection_missing: 0,
+      reporting_stopped: 1,
+      connection_not_ready: 1,
+      not_due: 1,
+    });
+
+    assert.deepEqual(
+      captured.warnings,
+      [
+        `[Scheduler] not collecting adAccountId=${notReadyAccount.id} reason=connection_not_ready`,
+      ],
+      "exactly ONE line per actionable account — no client names or campaign data"
+    );
+    const summary = captured.logs.find((line) => line.startsWith("[Scheduler] evaluated="));
+    assert.ok(summary, "the summary line is still emitted");
+    assert.equal(
+      summary,
+      "[Scheduler] evaluated=5 collected=1 skipped=4 " +
+        "skippedReasons={no_connection:1,connection_missing:0,reporting_stopped:1,connection_not_ready:1,not_due:1}"
+    );
+    for (const line of [...captured.logs, ...captured.warnings]) {
+      assert.ok(!line.includes("Client With A Long Name"), "no client names in scheduler logs");
+      assert.ok(!line.includes("account"), "no account names/campaign data in scheduler logs");
+    }
+  } finally {
+    captured.restore();
+    h.db.close();
+  }
+});
+
+test("scheduler: a missing connection row is counted as connection_missing without a warning", async () => {
+  const h = await harness();
+  const pkg = await seedPackage(h.packageRepository, { collectionFrequency: 1 });
+  const client = await seedClient(h.clientRepository, pkg.id, "Client A");
+  await seedAdAccount(h.adAccountRepository, client.id, "Orphan");
+
+  // Fail-closed lookup stub: the FK normally prevents a dangling row, so this
+  // stands in for a row that vanished between reads.
+  const missingConnectionRepository = Object.create(
+    h.metaConnectionRepository
+  ) as typeof h.metaConnectionRepository;
+  missingConnectionRepository.findById = async () => null;
+  const scheduler = new CollectionScheduler({
+    clientRepository: h.clientRepository,
+    adAccountRepository: h.adAccountRepository,
+    packageRepository: h.packageRepository,
+    collectorJobRepository: h.collectorJobRepository,
+    metaConnectionRepository: missingConnectionRepository,
+    orchestrator: {
+      collectForAdAccount: async () => {
+        throw new Error("must never collect");
+      },
+    } as unknown as CollectorOrchestrator,
+  });
+
+  const captured = captureConsole();
+  try {
+    const result = await scheduler.runDueCollections(REF);
+    assert.equal(result.collected, 0);
+    assert.equal(result.skippedReasons?.connection_missing, 1);
+    assert.deepEqual(captured.warnings, [], "only not-ready accounts get a warning");
+  } finally {
+    captured.restore();
+    h.db.close();
+  }
+});
+
+test("scheduler: a not-ready reason carries the connection's provisioningState and status", async () => {
+  const h = await harness();
+  await h.metaConnectionRepository.updateStatus(h.defaultConnection.id, "disconnected");
+  const pkg = await seedPackage(h.packageRepository, { collectionFrequency: 1 });
+  const client = await seedClient(h.clientRepository, pkg.id, "Client A");
+  const account = await seedAdAccount(h.adAccountRepository, client.id, "Account 1");
+
+  type EligibilityProbe = {
+    isEligible(account: AdAccount): Promise<{
+      code: string;
+      provisioningState?: string;
+      status?: string;
+    } | null>;
+  };
+  const probe = h.scheduler as unknown as EligibilityProbe;
+  assert.deepEqual(await probe.isEligible(account), {
+    code: "connection_not_ready",
+    provisioningState: "connected",
+    status: "disconnected",
+  });
+  h.db.close();
+});
