@@ -1307,7 +1307,7 @@ test("scheduler: skippedReasons counts every reason and warns only for Running-b
     assert.deepEqual(
       captured.warnings,
       [
-        `[Scheduler] not collecting adAccountId=${notReadyAccount.id} reason=connection_not_ready`,
+        `[Scheduler] not collecting adAccountId=${notReadyAccount.id} reason=connection_not_ready state=awaiting_human_login status=unverified`,
       ],
       "exactly ONE line per actionable account — no client names or campaign data"
     );

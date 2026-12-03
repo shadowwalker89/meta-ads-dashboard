@@ -498,6 +498,7 @@ export interface DashboardStrings {
   metaConnectionsCollectingNo: string;
   metaConnectionsNotCollectingWarning: string;
   metaConnectionsNoLinkedAccountsWarning: string;
+  metaConnectionsNoMetaAccountIdWarning: string;
   metaConnectionsLastCollection: string;
   metaConnectionsLastCollectionNever: string;
   metaConnectionsLastCollectionAt: string;
@@ -1078,6 +1079,8 @@ export const DASHBOARD_STRINGS: Record<AppLanguage, DashboardStrings> = {
       "گزارش‌گیری کمپین در حال اجرا است، اما اتصال آماده نیست. هیچ داده ای جمع آوری نمی شود. مرورگر را باز کنید، وارد شوید، صفحه‌ی Campaigns در Ads Manager را باز کنید، سپس تأیید اتصال را بزنید.",
     metaConnectionsNoLinkedAccountsWarning:
       "گزارش‌گیری کمپین در حال اجرا است، اما هیچ اکانت تبلیغاتی مرتبطی وجود ندارد. هیچ داده ای جمع آوری نمی شود.",
+    metaConnectionsNoMetaAccountIdWarning:
+      "گزارش\u200cگیری کمپین در حال اجرا و اتصال آماده است، اما اکانت\u200cهای تبلیغاتی مرتبط شناسهٔ اکانت متا ندارند. هیچ داده ای جمع آوری نمی شود. وارد Ads Manager شوید، شناسهٔ اکانت را از آدرس (act=...) بردارید و روی اکانت تبلیغاتی تنظیم کنید.",
     metaConnectionsLastCollection: "آخرین جمع آوری",
     metaConnectionsLastCollectionNever: "هرگز",
     metaConnectionsLastCollectionAt: "{label}: {status} در {time}",
@@ -1221,6 +1224,8 @@ export const DASHBOARD_STRINGS: Record<AppLanguage, DashboardStrings> = {
       "Reporting is Running, but the connection is not ready. Nothing is being collected. Open the browser, sign in, open the Ads Manager Campaigns page, then press Verify.",
     metaConnectionsNoLinkedAccountsWarning:
       "Reporting is Running, but no ad account is linked. Nothing is being collected.",
+    metaConnectionsNoMetaAccountIdWarning:
+      "Reporting is Running and the connection is Ready, but no linked ad account has a Meta account ID. Nothing is being collected. Open Ads Manager, copy the account ID from the URL (act=...) and set it on the ad account.",
     metaConnectionsLastCollection: "Last collection",
     metaConnectionsLastCollectionNever: "Never",
     metaConnectionsLastCollectionAt: "{label}: {status} at {time}",

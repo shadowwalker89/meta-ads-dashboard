@@ -116,12 +116,13 @@ export type CollectionSkipReason =
 export type EligibilitySkipReason = Exclude<CollectionSkipReason, "not_due">;
 
 /** A failed eligibility check. `null` means eligible. */
-export interface EligibilitySkip {
-  readonly code: EligibilitySkipReason;
-  /** Present for `connection_not_ready`: the fields that made it unready. */
-  readonly provisioningState?: MetaConnection["provisioningState"];
-  readonly status?: MetaConnection["status"];
-}
+export type EligibilitySkip =
+  | { readonly code: Exclude<EligibilitySkipReason, "connection_not_ready"> }
+  | {
+      readonly code: "connection_not_ready";
+      readonly provisioningState: MetaConnection["provisioningState"];
+      readonly status: MetaConnection["status"];
+    };
 
 export interface SchedulerRunResult {
   /** Total ad accounts evaluated across all clients. */
@@ -184,9 +185,10 @@ export class CollectionScheduler {
 
     // ONE line per actionable skip: reporting is Running but the connection is
     // not ready, so the scheduler collected nothing. Deliberate Stops stay quiet.
-    for (const adAccountId of notReadyAdAccountIds) {
+    for (const { id, state, status } of notReadyAdAccountIds) {
       console.warn(
-        `[Scheduler] not collecting adAccountId=${adAccountId} reason=connection_not_ready`
+        `[Scheduler] not collecting adAccountId=${id} reason=connection_not_ready ` +
+          `state=${state} status=${status}`
       );
     }
 
@@ -237,11 +239,19 @@ export class CollectionScheduler {
     due: DueAdAccount[];
     evaluated: number;
     skippedReasons: Record<CollectionSkipReason, number>;
-    notReadyAdAccountIds: string[];
+    notReadyAdAccountIds: Array<{
+      id: string;
+      state: MetaConnection["provisioningState"];
+      status: MetaConnection["status"];
+    }>;
   }> {
     const due: DueAdAccount[] = [];
     const skippedReasons = emptySkipReasons();
-    const notReadyAdAccountIds: string[] = [];
+    const notReadyAdAccountIds: Array<{
+      id: string;
+      state: MetaConnection["provisioningState"];
+      status: MetaConnection["status"];
+    }> = [];
     let evaluated = 0;
     let cursor: string | undefined;
 
@@ -265,7 +275,11 @@ export class CollectionScheduler {
           if (skip !== null) {
             skippedReasons[skip.code] += 1;
             if (skip.code === "connection_not_ready") {
-              notReadyAdAccountIds.push(adAccount.id);
+              notReadyAdAccountIds.push({
+                id: adAccount.id,
+                state: skip.provisioningState,
+                status: skip.status,
+              });
             }
             continue;
           }

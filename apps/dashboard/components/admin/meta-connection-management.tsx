@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { AdAccount } from "@repo/shared";
 import { isMetaConnectionReady } from "@repo/shared";
@@ -232,6 +232,35 @@ function collectionStatusLabel(status: LastCollectionEntry["status"], t: Dashboa
   return t.metaConnectionsJobStatusRunning;
 }
 
+/**
+ * Session-local projections of successful actions, and the rule for retiring
+ * them. An override is allowed to win only until the server hands this screen
+ * a new `connections` value; from that point on the server is authoritative,
+ * so a refresh can never leave a stale optimistic claim on the card.
+ */
+export function useConnectionOverrides(connections: MetaConnectionEntry[]) {
+  const [overrides, setOverrides] = useState<
+    Record<string, Partial<MetaConnectionEntry>>
+  >({});
+
+  useEffect(() => {
+    setOverrides({});
+  }, [connections]);
+
+  function override(id: string, patch: Partial<MetaConnectionEntry>) {
+    setOverrides((current) => ({
+      ...current,
+      [id]: { ...(current[id] ?? {}), ...patch },
+    }));
+  }
+
+  function viewOf(connection: MetaConnectionEntry): MetaConnectionEntry {
+    return { ...connection, ...(overrides[connection.id] ?? {}) };
+  }
+
+  return { viewOf, override };
+}
+
 export function MetaConnectionManagement({
   connections,
   unassignedAdAccounts,
@@ -254,14 +283,6 @@ export function MetaConnectionManagement({
    * RIGHT THERE, without scrolling or guessing which card it belonged to.
    */
   const [feedback, setFeedback] = useState<Record<string, ActionFeedback>>({});
-  /**
-   * Locally visible projections of successful actions. `router.refresh()` will
-   * later replace them with server state, but the card must not keep claiming
-   * the old state while that round-trip is in flight.
-   */
-  const [connectionOverrides, setConnectionOverrides] = useState<
-    Record<string, Partial<MetaConnectionEntry>>
-  >({});
   /**
    * The open viewer's ticket, or null when no viewer is open.
    *
@@ -293,12 +314,8 @@ export function MetaConnectionManagement({
   const [browserStates, setBrowserStates] = useState<
     Record<string, BrowserUiState>
   >({});
+  const { viewOf, override: overrideConnection } = useConnectionOverrides(connections);
   const editing = connections.find((connection) => connection.id === editingId);
-
-  /** The row as the operator should see it after this session's successes. */
-  function viewOf(connection: MetaConnectionEntry): MetaConnectionEntry {
-    return { ...connection, ...(connectionOverrides[connection.id] ?? {}) };
-  }
 
   function beginAction(key: string, pending: string) {
     setFeedback((current) => ({
@@ -319,13 +336,6 @@ export function MetaConnectionManagement({
     setFeedback((current) => ({
       ...current,
       [key]: { pending: null, message: error || fallback, tone: "error" },
-    }));
-  }
-
-  function overrideConnection(id: string, patch: Partial<MetaConnectionEntry>) {
-    setConnectionOverrides((current) => ({
-      ...current,
-      [id]: { ...(current[id] ?? {}), ...patch },
     }));
   }
 
@@ -622,7 +632,10 @@ export function MetaConnectionManagement({
           {connections.map((connection) => {
             const view = viewOf(connection);
             const ready = isConnectionVerified(view);
-            const collecting = view.campaignReportingEnabled && ready && view.adAccounts.length > 0;
+            const hasMetaAccountId = view.adAccounts.some(
+              (account) => Boolean(account.metaAdAccountId)
+            );
+            const collecting = view.campaignReportingEnabled && ready && hasMetaAccountId;
             const lastJob = latestCollection(view, lastCollections);
             return (
             <article key={connection.id} className="flex flex-col gap-(--s-4) rounded-lg border bg-card p-(--s-4)">
@@ -739,8 +752,9 @@ export function MetaConnectionManagement({
               {/*
                 The honest answer to "is anything actually being collected?".
                 This is DERIVED from intent AND readiness AND a linked ad
-                account — the same three things the scheduler gate requires —
-                and is deliberately shown separately from the intent badge.
+                account with a Meta account id — a linked account without that
+                id makes the Collector fail — and is deliberately shown
+                separately from the intent badge.
               */}
               <section
                 className="flex flex-col gap-(--s-2) rounded-md border bg-muted/30 p-(--s-3)"
@@ -758,6 +772,9 @@ export function MetaConnectionManagement({
                 )}
                 {view.campaignReportingEnabled && ready && view.adAccounts.length === 0 && (
                   <p className="text-t-2 text-muted-foreground">{t.metaConnectionsNoLinkedAccountsWarning}</p>
+                )}
+                {view.campaignReportingEnabled && ready && view.adAccounts.length > 0 && !hasMetaAccountId && (
+                  <p className="text-t-2 text-destructive">{t.metaConnectionsNoMetaAccountIdWarning}</p>
                 )}
                 <p
                   className="text-t-2 text-muted-foreground"

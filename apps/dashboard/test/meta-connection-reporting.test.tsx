@@ -31,7 +31,7 @@ import type { LastCollectionEntry, MetaConnectionEntry } from "@/lib/meta-connec
 import { LanguageProvider } from "@/components/layout/language-provider";
 import { DASHBOARD_STRINGS, type AppLanguage } from "@/lib/i18n/strings";
 import { mount, flush, settle, act } from "./dom-harness";
-import type { AdAccount } from "@repo/shared";
+import { isMetaConnectionReady, type AdAccount } from "@repo/shared";
 import { tpl } from "@/lib/i18n/strings";
 
 const ORIGINAL_DATABASE_PATH = process.env.DATABASE_PATH;
@@ -658,7 +658,7 @@ test("collection status ui: Running + not ready says No and explains the next ac
   }
 });
 
-test("collection status ui: ready + Running + linked account says Yes with the last job", async () => {
+test("collection status ui: ready + Running + linked account with a Meta id says Yes", async () => {
   const t = DASHBOARD_STRINGS.en;
   const { harness } = await renderManagement(
     [
@@ -667,7 +667,9 @@ test("collection status ui: ready + Running + linked account says Yes with the l
         campaignReportingEnabled: true,
         provisioningState: "connected",
         lastVerifiedAt: new Date("2026-08-01T00:00:00.000Z"),
-        adAccounts: [adAccountFixture("acc-3", "healthy")],
+        adAccounts: [
+          { ...adAccountFixture("acc-3", "healthy"), metaAdAccountId: "123456789" },
+        ],
       }),
     ],
     "en",
@@ -782,6 +784,138 @@ test("readiness reasons: plain words for each way a connection can be unready", 
     tpl(t.metaConnectionsNotReadyNeverVerified, { state: "connected" })
   );
   assert.ok(now instanceof Date);
+});
+
+test("readiness ui: the Ready label agrees with the shared helper for all four states", async () => {
+  const t = DASHBOARD_STRINGS.en;
+  const verifiedAt = new Date("2026-08-01T00:00:00.000Z");
+  const cases: MetaConnectionEntry[] = [
+    connection({
+      id: "agreement-disconnected",
+      status: "disconnected",
+      provisioningState: "connected",
+      lastVerifiedAt: verifiedAt,
+    }),
+    connection({
+      id: "agreement-awaiting",
+      status: "unverified",
+      provisioningState: "awaiting_human_login",
+      lastVerifiedAt: null,
+    }),
+    connection({
+      id: "agreement-never-verified",
+      status: "unverified",
+      provisioningState: "connected",
+      lastVerifiedAt: null,
+    }),
+    connection({
+      id: "agreement-verified",
+      status: "unverified",
+      provisioningState: "connected",
+      lastVerifiedAt: verifiedAt,
+    }),
+  ];
+  const { harness } = await renderManagement(cases, "en");
+  try {
+    for (const c of cases) {
+      const section = harness.container.querySelector(
+        `[data-testid="meta-connection-readiness-${c.id}"]`
+      )!;
+      const label = section.querySelector("p")!.textContent!.trim();
+      const expected = isMetaConnectionReady(c)
+        ? t.metaConnectionsReadinessReady
+        : t.metaConnectionsReadinessNotReady;
+      assert.equal(
+        label,
+        `${t.metaConnectionsReadinessTitle}: ${expected}`,
+        `${c.id}: UI readiness and the shared helper agree`
+      );
+    }
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("collection status ui: a linked account without a Meta id says No with a specific warning", async () => {
+  for (const lang of ["en", "fa"] as const) {
+    const t = DASHBOARD_STRINGS[lang];
+    const id = `no-meta-id-${lang}`;
+    const { harness } = await renderManagement(
+      [
+        connection({
+          id,
+          campaignReportingEnabled: true,
+          provisioningState: "connected",
+          lastVerifiedAt: new Date("2026-08-01T00:00:00.000Z"),
+          adAccounts: [adAccountFixture(`account-${lang}`, id)],
+        }),
+      ],
+      lang
+    );
+    try {
+      assert.equal(
+        inlineFeedback(harness.container, `meta-connection-collecting-${id}`),
+        t.metaConnectionsCollectingNo
+      );
+      const collection = harness.container.querySelector(
+        `[data-testid="meta-connection-collection-${id}"]`
+      )!.textContent!;
+      assert.ok(
+        collection.includes(t.metaConnectionsNoMetaAccountIdWarning),
+        `${lang}: the blocker is explained specifically`
+      );
+      assert.ok(collection.includes("Ads Manager"), "technical term stays in English");
+      assert.ok(!collection.includes(t.metaConnectionsCollectingYes));
+      assert.ok(!collection.includes(t.metaConnectionsNoLinkedAccountsWarning));
+    } finally {
+      await harness.cleanup();
+    }
+  }
+});
+
+test("optimistic overrides are cleared when the server hands over new connections", async () => {
+  const { useConnectionOverrides } = await componentModule;
+  let api: ReturnType<typeof useConnectionOverrides> | null = null;
+  const first = [
+    connection({ id: "override-reset", name: "Old server name", campaignReportingEnabled: false }),
+  ];
+  const second = [
+    connection({ id: "override-reset", name: "New server name", campaignReportingEnabled: false }),
+  ];
+
+  function Probe({ connections }: { connections: MetaConnectionEntry[] }) {
+    api = useConnectionOverrides(connections);
+    const view = api.viewOf(connections[0]);
+    return (
+      <p data-testid="override-probe">
+        {view.name}:{view.campaignReportingEnabled ? "Running" : "Stopped"}
+      </p>
+    );
+  }
+
+  const harness = await mount(<Probe connections={first} />);
+  try {
+    assert.equal(inlineFeedback(harness.container, "override-probe"), "Old server name:Stopped");
+    await flush(() => {
+      api!.override("override-reset", {
+        name: "Optimistic name",
+        campaignReportingEnabled: true,
+      });
+    });
+    assert.equal(
+      inlineFeedback(harness.container, "override-probe"),
+      "Optimistic name:Running",
+      "the override wins while the refresh is in flight"
+    );
+    await flush(() => harness.root.render(<Probe connections={second} />));
+    assert.equal(
+      inlineFeedback(harness.container, "override-probe"),
+      "New server name:Stopped",
+      "the new server value replaces the override"
+    );
+  } finally {
+    await harness.cleanup();
+  }
 });
 
 test("status helpers: feedback lookup and latest-job selection", async () => {

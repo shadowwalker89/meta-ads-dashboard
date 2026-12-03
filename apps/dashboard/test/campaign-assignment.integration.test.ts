@@ -1,7 +1,6 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { openDatabase, runMigrations, createRepositories } from "@repo/database";
-import type { Database } from "better-sqlite3";
 import { randomUUID } from "node:crypto";
 
 describe("CampaignAssignment integration", () => {
