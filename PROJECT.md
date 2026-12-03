@@ -1,156 +1,161 @@
 # PROJECT.md — Status Tracking
 
-Last updated: 2026-08-18 (Phase 2I Demo seed for the dashboard)
+Last updated: 2026-12-03
 
 For working rules and architectural constraints, see `CLAUDE.md`.
-For the data model, see `docs/domain-model.md`.
+For the data model see `docs/domain-model.md`; for runbooks see `docs/operations.md`.
+
+**Verification basis:** every statement below was checked against source and
+tests in this worktree by static inspection. Anything that depends on live
+infrastructure (deployed env values, a real Meta account, a real Postgres or
+Supabase project) is explicitly marked *unverified*.
 
 ## Phase status
 
 | Phase | Status |
 |---|---|
-| 1 — Collector + storage foundation | Substantially complete |
-| 2 — Real Dashboard (Supabase Auth, Admin/Client panels) | **Not started — current phase** |
+| 1 — Collector + storage foundation | Complete in code |
+| 2 — Real Dashboard (Admin/Client panels, Supabase Auth, feature surfaces) | Implemented in code; deployment config unverified |
 | 3 — Meta Marketing API (replaces Playwright) | Not started |
-| 4 — WhatsApp chatbot (separate future phase) | Deferred, not started, no Domain Model yet |
+| 4 — WhatsApp chatbot (separate future phase) | Deferred, not started, no Domain Model |
 
-## Phase 2B Step 1 — reporting-window evidence (audit conclusion)
+## Runtime architecture (verified in code)
 
-Live evidence gathered via the existing persistent Playwright session and the
-existing verified CSV export mechanism (test account, Draft campaign only):
+- Production runtime database is **SQLite** (`packages/database`, 15 migrations
+  `001`–`015`). `DATABASE_PROVIDER` defaults to `sqlite` and the checked-in
+  collector env setup writes `DATABASE_PROVIDER=sqlite`.
+- **Supabase is used for Authentication only.** The dashboard's
+  `lib/auth/supabase.ts` uses `@supabase/ssr` email/password sign-in and cookie
+  sessions; `lib/auth/supabase-admin.ts` uses the service-role key server-side
+  for user provisioning.
+- A Postgres implementation and 8 migrations (`src/migrations-pg`, `001`–`008`)
+  exist and are wired as a *selectable* provider (`DATABASE_PROVIDER=supabase`),
+  but no checked-in configuration selects it as the application database
+  (`packages/database/src/provider.ts:84-181`, `apps/dashboard/lib/db.ts:93-129`).
+  Whether any live deployment selected it is **unverified**.
+- Migration numbering: SQLite `001`–`015`; Postgres `001`–`008` (verified by
+  `test/migrations.test.ts` and `test/migrations-pg.test.ts`).
+- The domain model has **13 entities** (see `docs/domain-model.md`), not the 10
+  or 11 stated in older docs.
 
-1. **CSV reporting-window columns are CONFIRMED to exist** — a real Meta CSV
-   export was successfully produced through the existing session using the
-   existing verified export selector.
-2. **Exact header names are CONFIRMED**: `Reporting starts` and `Reporting ends`.
-3. **Values are confirmed to come directly from Meta's CSV stream** — read
-   verbatim from the export with no transformation.
-4. **Actual date values and date format remain UNVERIFIED** — the test account has
-   no running campaign / no payment method, so the export correctly returns
-   "No data available." and no real row could be observed. This is expected, not a
-   collector/session failure, and must not be diagnosed as auth/filter trouble.
-5. **Migration 008 is technically justified** as the next architectural step
-   (columns exist with stable names), but implementation is **postponed** until at
-   least one real campaign row can be observed OR the exact date serialization is
-   established safely.
-6. **Do not fabricate or infer the date format** — no code writes/reads these
-   columns until point 4 is resolved.
+## Scheduling and collection (verified in code)
 
-Artifacts: the temporary observational script `apps/collector/src/debug-export-window.ts`
-and its npm entry were **removed** (2026-08-17). The standalone `debug-export.ts`
-diagnostic script remains (gitignored dev tool).
+- The Collector is triggered by the systemd **user timer** `meta-collector.timer`
+  (`OnBootSec=5min`, `OnUnitActiveSec=30min`, `AccuracySec=1min`,
+  `Persistent=true`) in `deploy/systemd/`. The timer polls; the per-package
+  frequency decides actual collection. The oneshot service deliberately is not
+  enabled. Both a user-scope and a legacy system-scope installer exist.
+- At startup the collector reconciles stale running jobs older than **15 minutes**
+  (`apps/collector/src/index.ts:13-32`): they become `failed` with
+  `errorMessage = "interrupted: the collector process ended before this job was
+  completed"` and `finishedAt = now`. The wrapped `reconcileInterruptedJobs`
+  function itself has no direct unit test; the underlying repository behaviour is
+  tested in `packages/database/test/collector-job-repository.test.ts`.
+- Eligibility, checked before the due-check (`collection-scheduler.ts:343-367`):
+  1. AdAccount has `metaConnectionId`, otherwise skip `no_connection`.
+  2. Connection row exists, otherwise skip `connection_missing`.
+  3. `campaignReportingEnabled` is true, otherwise skip `reporting_stopped`.
+  4. `isMetaConnectionReady(connection)` holds (not disconnected,
+     `provisioningState === "connected"`, `lastVerifiedAt !== null`), otherwise
+     skip `connection_not_ready`.
+  Ineligibility is a deliberate skip, never a failed `CollectorJob`.
+- Due-check: `collectionFrequency` is collections **per day**;
+  `interval = 24h / frequency`; due when there is no previous
+  `CollectorJob.startedAt` or `now - lastRunAt >= interval` (frequency
+  normalizes to 1 for missing/invalid values).
+- Skip reason codes: `no_connection`, `connection_missing`, `reporting_stopped`,
+  `connection_not_ready`, `not_due`. Log lines:
+  - `[Collector] reconciled <n> interrupted job(s)`
+  - `[Collector] interrupted-job reconciliation failed; continuing with the scheduler: ...`
+  - `[Scheduler] not collecting adAccountId=<id> reason=connection_not_ready state=<state> status=<status>`
+  - `[Scheduler] collecting adAccountId=<id> (frequency=<n>/day, lastRunAt=<iso|never>)`
+  - `[Scheduler] evaluated=<n> collected=<n> skipped=<n> skippedReasons={no_connection:...,connection_missing:...,reporting_stopped:...,connection_not_ready:...,not_due:...}`
+- Browser Control details (routes, HMAC grants, session cap, idle reaper,
+  recovery) are in `docs/browser-control.md`.
 
-## What's implemented
+## Metrics (verified in code)
 
-- **Demo seed (Phase 2I)** — `packages/database/src/demo-seed.ts`, run with
-  `pnpm --filter @repo/database demo-seed` (add `--reset` to rebuild). Creates a
-  fully synthetic, clearly labeled demo dataset so the existing dashboard is
-  demonstrable WITHOUT any real Meta account/session or fake Meta IDs:
+- **Link clicks are the standard.** "Link clicks" feeds both `clicks` and
+  `linkClicks`; "Clicks (all)" is secondary and stored as `clicksAll`.
+- CTR/CPC use the link-rate columns `CTR (link click-through rate)` and
+  `CPC (cost per link click) (USD)`. The "(all)" rate aliases were removed.
+  When a link-rate column is absent/blank, CTR/CPC are derived from the stored
+  counts (`linkClicks / impressions * 100`, `spend / linkClicks`; zero denominator
+  yields 0).
+- CSV numbers use strict Meta parsing: `.` is always decimal, `,` always
+  thousands; empty markers normalize to 0 in a snapshot.
+- Reporting dates `MM/DD/YYYY` (and canonical `YYYY-MM-DD`) are parsed month-first
+  to UTC midnight; `Cost per results` is accepted alongside `Cost per result`.
 
-  - Demo clients: **Demo Silver Client** (Silver → charts + dataExport enabled)
-    and **Demo Gold Client** (Gold → charts + dataExport + advancedReporting).
-  - Demo user: **democlient@example.com** (client role, linked to Demo Silver
-    Client). Also added as a login option on the mock login page
-    (`/login` → "ورود به عنوان مشتری (دمو)").
-  - **admin1@example.com** (existing seed user) is assigned to both demo
-    clients, so the admin role can demonstrate the demo clients too.
-  - Deterministic per-client **pricing rules** (spend/cpc/cpm/costPerResult)
-    consumed by the existing pricing calculation.
-  - One labeled demo AdAccount per client (`metaAdAccountId = null` so the
-    collector can never act on it) + 5 synthetic Persian campaigns
-    (labels `demo:*`, names suffixed "دمو").
-  - 4 cumulative InsightSnapshots per campaign at now-1d / -10d / -40d /
-    -120d, so every 7/30/90 reporting window has BOTH current and previous
-    readings and all summable metrics increase monotonically → finite,
-    non-zero percentage changes on the KPI cards.
-  - Repeatable: demo snapshots are refreshed (delete + re-create) on every
-    run so the dataset stays current and never accumulates; higher-level
-    rows are created only when missing. `--reset` rebuilds everything.
-    Non-demo rows are never touched.
-  - ALL demo data is synthetic — never mistaken for real campaign data.
+## What's implemented (in code)
 
-- Monorepo: `apps/dashboard`, `apps/collector`, `packages/shared`, `packages/database`
-- Dashboard shell: Next.js 15 App Router, RTL/Persian, dark mode, shadcn/ui (Nova
-  preset, Radix), sidebar + topbar + mobile nav
-- Mock authentication: cookie-based, 3 roles (`super_admin`/`admin`/`client`),
-  route-protecting middleware — **temporary**, will be replaced by Supabase Auth
-- Domain Model: 10 entities (`docs/domain-model.md`) — User, Client, Package,
-  AdminAssignment, AdAccount, Campaign, InsightSnapshot, DashboardPreference,
-  AuditLog, CollectorJob
-- Repository interfaces (`packages/shared/src/domain/repositories/`) — one per
-  entity, storage-agnostic, cursor-based pagination
-- SQLite implementation (`packages/database`) — migrations, seed script, one-off
-  `create-test-ad-account.ts` + `create-test-data.ts`, smoke + repository tests,
-  all passing
-- Real Collector (`apps/collector`):
-  - `BrowserSessionManager` — Playwright `launchPersistentContext`, one context
-    per run, manual one-time login via `bootstrap-session.ts`
-  - `isSessionLoggedIn()` — checks for the sidebar "Campaigns" text (a `<div>`,
-    not a link — corrected from an earlier wrong guess)
-  - `scrapeCampaignTable()` — clicks Meta's "Quick export" button
-    (`data-surface="/am/table/tool_bar/lib:quick-export-button"`), waits for the
-    real file download, parses the CSV (custom lightweight parser, no dependency)
-  - Confirmed real CSV column mapping (see `COLUMN_LABELS` in
-    `meta-ads-scraper.ts`) — includes both `Clicks (all)` and `Link clicks`
-  - `MetricsParser` / `parseLocalizedNumber()` — handles Persian + English digits,
-    thousands/decimal separators (both `,`/`.` orderings), currency symbols,
-    percentages, empty markers (`-`, `N/A`, ``) → unit-tested (19 cases)
-  - `CollectorOrchestrator` — Campaign Discovery (find-or-create by
-    `scrapedLabel` via `CampaignRepository.findByAdAccountAndLabel`, added this
-    sprint), saves `InsightSnapshot` rows, tracks `CollectorJob` lifecycle
-  - Fixed real bug: session-not-logged-in used to silently report
-    `CollectorJob.status = "success"`; now throws so it's correctly `"failed"`
-  - Fixed real bug: Ad Account URL was built with an invented REST-style path;
-    now correctly uses Meta's real `?act=<metaAdAccountId>` format
-- Real Dashboard (`apps/dashboard`):
-  - Client-facing KPI dashboard with real metrics, pricing (per-client rules),
-    KPI config (per-client visible set), and a reporting-period selector (2B)
-  - Admin panel: Packages + assignment (super_admin), Pricing admin + config
-    (super_admin), KPI config (admin/super_admin), Clients + AdAccounts
-    management (admin/super_admin, tenant-scoped) — Phase 2C
-  - Audit trail for every financially/security-relevant admin action
-  - 136 dashboard tests, all passing
-
-## What's NOT implemented
-
-- Charts / data-export / advanced-reporting feature surfaces — Package feature
-  flags exist and are stored but are not yet consumed by the dashboard UI
-- Supabase Auth/Realtime/RBAC
-- Cron/scheduling for periodic Collector runs (currently manual `pnpm start`)
-- WhatsApp chatbot (fully separate future phase)
-- Full-pipeline verification with a real, non-zero metrics row (see Known Issues)
+- pnpm monorepo; Next.js 15 App Router, RTL/Persian, dark mode, shadcn/ui + Radix.
+- Auth boundary (`lib/auth/`): mock provider for dev/test, real Supabase
+  email/password provider with `@supabase/ssr` cookie sessions, middleware
+  refresh, server-only admin client, and user provisioning/lifecycle services.
+- Domain Model: 13 entities — User, Client, Package, AdminAssignment,
+  CampaignAssignment, MetaConnection, AdAccount, Campaign, InsightSnapshot,
+  DashboardPreference, AuditLog, CollectorJob, PricingRule.
+- Storage-agnostic repository interfaces in `packages/shared`; SQLite and
+  Postgres implementations in `packages/database`; migrations, seed and demo seed.
+- Real Collector: persistent sessions via Browser Control, Meta Connection
+  verification, scheduled eligibility/due checks, "Quick export" CSV-based
+  collection, strict metrics parser, campaign discovery, stale-job reconciliation.
+- Real Dashboard: client KPI dashboard with pricing, KPI configuration,
+  reporting-period selector, and consumption of Package feature flags
+  (`charts`, `dataExport`, `advancedReporting`); Admin panel for packages,
+  pricing, KPI config, clients, ad accounts, Meta connections and users;
+  audit trail.
 
 ## Known issues / open items
 
-1. **Full pipeline unverified with real non-zero data.** Only tested against a
-   real logged-in session + a draft/zero-delivery campaign (correctly produced
-   "No data available", handled without crashing). `MetricsParser`'s numeric
-   parsing is unit-tested against synthetic strings only. Blocked on the project
-   owner having a spending campaign available (no credit card on the account yet
-   as of last update).
-2. **"All ads" tab-click currently fails/warns every run** in
-   `switchToAllAdsView()` (`meta-ads-scraper.ts`). Turned out NOT to be the cause
-   of the "No data available" result (that was genuinely zero-delivery data, not
-   a filtered-out draft) — function fails open and doesn't block the job, but the
-   selector itself should be re-verified against real DOM evidence before relying
-   on it for accounts with a mix of active/paused/draft campaigns.
-3. **Temporary diagnostic logging** of the full raw export CSV content is still
-   in `scrapeCampaignTable()` — verbose, and could print real campaign data to
-   logs. Remove once real-data testing (#1) is confirmed working.
-4. **`AdAccount.metaAdAccountId`** for the one existing test AdAccount was set via
-   a direct `sqlite3 UPDATE` before the admin UI existed. It can now be managed
-   from the Admin panel (`/dashboard/admin/clients`) — the historical row just
-   never went through application code.
+1. **"All ads" tab click warns** in `switchToAllAdsView()`
+   (`apps/collector/src/meta-ads-scraper.ts:152-174`, warning text:
+   `[Collector] could not find/click the "All ads" tab — continuing with whatever view is currently active`).
+   It fails open and does not block the job. How often it fires in production is
+   **unverified**; no test covers the catch path. The selector should be
+   re-verified against real DOM evidence before it is relied on.
+2. **No RLS in Postgres migrations.** None of the 8 `migrations-pg/*.sql` files
+   contain `ENABLE ROW LEVEL SECURITY` or `CREATE POLICY`. Postgres is not the
+   live application database in any checked-in configuration, so this is not an
+   active exposure today; it must be addressed before switching to Postgres.
+3. **Snapshots are cumulative**, never deltas. Reporting-window bounds are
+   stored from the CSV and never inferred from `capturedAt`. The dashboard's
+   period selector filters on `captured_at`, not on those bounds, and no test
+   ties CSV reporting bounds to a dashboard period — **period semantics are
+   unverified**.
+4. **`clicks` and `linkClicks` are duplicate default KPIs.** Both are in
+   `DEFAULT_VISIBLE_KPIS` and both read the same "Link clicks" column, so the
+   default dashboard shows the same number twice under two labels.
+5. **`resultIndicator` is not stored.** It appears only in a test CSV fixture;
+   no entity field, parser alias, scraper label or migration stores it. Only
+   `results` and `costPerResult` are persisted.
+6. **Full pipeline unverified with real non-zero data.** Only exercised against
+   a real logged-in session and a draft/zero-delivery campaign (correctly
+   produced "No data available" without crashing).
+7. **Collector test script references a missing file**
+   (`test/b1-live-session-probe.test.ts` in `apps/collector/package.json:13`).
+   Whether `pnpm test` currently passes is **unverified** in this worktree (no
+   tests were run here).
+8. **Two systemd installers coexist** (user-scope and legacy system-scope).
+   Which one was used on the target host is **unverified**.
+9. **Browser Control secrets/host state unverified.** Whether linger is enabled,
+   the env file exists, or the timer is active on the deployed host cannot be
+   checked from the repository.
+
+Older issues that are now resolved in code: feature flags are consumed by the
+dashboard; scheduling exists; Supabase Auth is implemented; the raw CSV is no
+longer logged in full (only column names/shape).
 
 ## Pending work (priority order)
 
-1. Wire stored Package feature flags (charts, dataExport, advancedReporting)
-   into the client dashboard UI (currently configurable but not consumed)
-2. Validate full Collector pipeline against a real spending campaign; remove
-   temporary debug logging afterward
-3. Fix/verify the "All ads" tab-click selector with real DOM evidence
-4. Add scheduling (cron) for periodic automated Collector runs
-5. (Separate phase) WhatsApp Business Cloud API chatbot — own Domain Model + plan
+1. Validate the full Collector pipeline against a real spending campaign with
+   non-zero metrics.
+2. Verify the "All ads" tab selector against real DOM evidence.
+3. Decide the duplicate `clicks`/`linkClicks` default KPI presentation.
+4. Add RLS to the Postgres migrations before any Postgres deployment.
+5. Clarify reporting-window semantics between stored bounds and dashboard periods.
+6. (Separate phase) WhatsApp Business Cloud API chatbot — own Domain Model + plan.
 
 ## Verification commands
 
@@ -159,15 +164,18 @@ diagnostic script remains (gitignored dev tool).
 cd packages/database
 pnpm run migrate
 pnpm run seed
-pnpm run demo-seed        # Phase 2I demo dataset (repeatable; use `pnpm run demo-seed --reset` to rebuild)
-pnpm run test          # smoke.test.ts + campaign-repository.test.ts
+pnpm run demo-seed        # repeatable synthetic demo dataset; --reset rebuilds
+pnpm run test
 
-# Collector
+# Collector (see Known issue #7)
 cd apps/collector
-pnpm run test          # metrics-parser.test.ts (19 unit tests)
-pnpm run bootstrap-session   # one-time manual login, headful
-pnpm start                   # real end-to-end run
+pnpm run test
+pnpm run bootstrap-session   # one-time manual login, headful (off-production)
+
+# Dashboard
+cd apps/dashboard
+pnpm test
+pnpm build
 ```
 
-All of the above currently pass except the "All ads" tab click (non-blocking
-warning) and the untested real-non-zero-data path (see Known Issues #1-2).
+No tests, builds or live commands were executed during this documentation update.

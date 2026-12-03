@@ -1,9 +1,9 @@
-# Supabase Auth Architecture (foundation)
+# Supabase Auth Architecture
 
-Status: **foundation laid, real Supabase wiring is the deployment phase.**
-This document records the boundaries and decisions established in the
-auth-boundary work. It does not describe a working Supabase integration
-yet — that happens later, without changing any of these contracts.
+Status: **implemented in code**, not a stub. The auth boundary isolates the
+provider, so switching dev/test from mock to Supabase requires no dashboard
+changes. The live deployment configuration and a real Supabase project are
+**unverified** from this repository.
 
 ## The core rule
 
@@ -12,129 +12,118 @@ provider or from Supabase. Everything below `apps/dashboard/lib/auth/`
 is the only place that knows.
 
 ```
-Supabase Auth identity                    mock cookie (dev only)
-        │                                        │
-        ▼                                        ▼
+Supabase Auth identity                    mock cookie (dev/test only)
+         │                                        │
+         ▼                                        ▼
 AuthProvider.getSession() ──► AuthIdentity { id, provider }
-        │
-        ▼
-AuthUserMapper.findByAuthId(authId) ──► application User (SQLite today,
-                                        Supabase Postgres later)
-        │
-        ▼
+         │
+         ▼
+AuthUserMapper.findByAuthId(authId) ──► application User (SQLite runtime today,
+                                         Postgres implementation exists)
+         │
+         ▼
 access.ts  (the single authorization boundary — unchanged)
-        │
-        ▼
-future RLS policies in Postgres mirror the exact same rules
 ```
 
-## Three layers, three files
-
-1. **AuthProvider** (`lib/auth/types.ts`) — sign in / sign out / read the
-   current session. The only layer that talks to the auth vendor.
-2. **AuthUserMapper** (`lib/auth/types.ts`) — the only bridge between an
-   authenticated identity and the application `User`. One per provider.
-3. **access.ts** (`lib/access.ts`, unchanged) — takes the resolved
-   application `User` and applies role + client-relationship rules:
-   `super_admin` → any client, `admin` → assigned clients only,
-   `client` → own client only, unauthenticated → rejected.
-
-## Identity vs. application User
-
-- `AuthIdentity.id` is the provider's id: Supabase Auth `user.id`
-  long-term, the seeded email as a documented transitional dev bridge.
-- **Email is NOT the long-term primary mapping.** The mock mapper maps
-  by email because that is the only stable handle the dev seeds expose;
-  the Supabase mapper will map by `user.id`.
-- Role, client relationship and admin assignments ALWAYS come from the
-  application `User` row via the mapper + repositories. They are never
-  read from the cookie and never sent to the browser as a claim.
-- An identity with no matching `User` row **throws** in
-  `resolveCurrentUser()` (`lib/auth/index.ts`) — it never becomes an
-  anonymous authorization and never silently looks logged out.
-
-## Tenant relationship (for future RLS)
-
-```
-Auth user.id ──► application User ──► role / clientId / admin assignments
-                                          │
-                                          ▼
-                        accessibleClientIds(): the rule RLS will encode
-```
-
-The RLS policies planned for the Supabase Postgres swap will encode
-exactly `accessibleClientIds()` semantics at the storage layer, so even
-raw SQL access from a future server component cannot leak clients the
-rule forbids.
+Role, client relationship and admin assignments always come from the
+application `User` row, never from the auth provider or the cookie. An identity
+with no matching `User` row throws in `resolveCurrentUser()`
+(`lib/auth/index.ts`) — it never becomes anonymous authorization.
 
 ## Provider selection (`lib/auth/config.ts`)
 
-Pure function `resolveAuthProviderName(env)` (Edge-safe, imported by
-middleware):
+Pure function `resolveAuthProviderName(env)`, imported by edge middleware:
 
-| `NODE_ENV`    | `AUTH_PROVIDER`            | Result                     |
-| ------------- | -------------------------- | -------------------------- |
-| production    | `supabase`                 | `supabase`                 |
-| production    | (unset) or `mock`          | **throws** — no silent fallback |
-| dev/test      | (unset)                    | `mock` (default)           |
-| dev/test      | `mock` / `supabase`        | as given                   |
-| any           | anything else              | **throws**                 |
+| `NODE_ENV` | `AUTH_PROVIDER` | `ALLOW_MOCK_IN_PRODUCTION` | Result |
+|---|---|---|---|
+| production | `supabase` | any | `supabase` |
+| production | `mock` | `true` | `mock` (explicit demo-only opt-in; insecure) |
+| production | unset / `mock` | unset | **throws** — no silent fallback |
+| dev/test | unset | any | `mock` |
+| dev/test | `mock` / `supabase` | any | as given |
+| any | anything else | any | **throws** |
+
+The demo override exists for a SQLite VPS demo; it must not be enabled in a
+real production deployment. Database provider selection (`DATABASE_PROVIDER`) is
+independent of auth provider selection.
 
 ## Mock provider (`lib/auth/mock.ts`, `lib/mock-auth.ts`)
 
-- Dev/test only. The cookie (`mock-session`) holds ONLY `{ userId }` —
-  the identity handle. No role, no clientId.
-- `signIn` validates the email against the application `User`
-  repository, so only seeded accounts can log in; an arbitrary identity
-  cannot be asserted.
-- `parseMockSession` rejects any cookie with extra claims (tampered).
-- The session store is injectable (`MockSessionStore`), so tests use an
-  in-memory store and the Next.js request scope uses `cookies()`.
+Dev/test only. The `mock-session` cookie holds only `{ userId }` — no role, no
+clientId. `signIn` validates the email against the application User repository,
+so only seeded accounts can log in. `parseMockSession` rejects cookies with
+extra claims. The session store is injectable.
 
-## Supabase provider (`lib/auth/supabase.ts`)
+## Supabase provider (`lib/auth/supabase.ts`) — real implementation
 
-- A deliberately non-functional boundary until the deployment phase.
-- Constructor validates `SUPABASE_URL` + `SUPABASE_ANON_KEY` (throws if
-  unset). Every method throws "not wired (deployment phase)".
-- **Only the anon key** belongs in this browser-safe boundary. The
-  service-role key is server-only and must never reach client code.
+- Uses `createServerClient` from `@supabase/ssr`, with cookie `getAll`/`setAll`
+  backed by `next/headers` `cookies()`. Cookies are Supabase-managed; token
+  refresh errors on cookie writes are swallowed.
+- Constructor and client factory validate `SUPABASE_URL` and
+  `SUPABASE_ANON_KEY` and throw if either is missing.
+- `signIn` calls `supabase.auth.signInWithPassword`, requires a password, throws
+  on SDK error or missing user, and returns an identity
+  `{ id: data.user.id, email?, provider: "supabase" }`.
+- `getSession` calls `supabase.auth.getUser()` and returns `null` on
+  error/no user. `signOut` calls `supabase.auth.signOut()` and throws on error.
+- `SupabaseAuthUserMapper` maps by `users.findByAuthId(authId)` first. On a miss
+  it may fall back to `findByNormalizedEmail(normalizedEmail)`;
+  `persistEmailLink` (false by default) controls whether the authId is written
+  back. So mapping is authId-primary with an email bridge, not authId-only.
+- Email/password only: no OAuth/PKCE, OTP or magic-link flow is implemented.
+- Only the anon key belongs in this browser-safe boundary. The service-role key
+  is server-only.
 
-## Middleware (`middleware.ts`)
+### Admin client (`lib/auth/supabase-admin.ts`)
 
-- Resolves the provider name via the pure config function (try/catch;
-  unparseable config fails open at the edge — `access.ts` fails closed).
-- Mock provider: cookie-presence redirect for `/dashboard/*`.
-- Supabase provider: **no fake implementation** here. Real session
-  validation/refresh lands with `@supabase/ssr` during deployment.
+Uses `createClient` from `@supabase/supabase-js` with `SUPABASE_URL` and
+`SUPABASE_SERVICE_ROLE_KEY`, `autoRefreshToken: false`, `persistSession: false`.
+It exposes `createUser`, `deleteUser`, `getUserById`, `updateUserById` and is
+called by `lib/user-provisioning.ts` and `lib/user-lifecycle.ts`. It is never
+imported into client code. `SUPABASE_SERVICE_ROLE_KEY` is not listed in
+`.env.example`.
+
+## Middleware (`middleware.ts`, `lib/auth/supabase-middleware.ts`)
+
+- Resolves the provider via the pure config function; unparseable config fails
+  open at the edge (`access.ts` fails closed). Matcher is `/dashboard/:path*`.
+- Mock mode: `NextResponse.next()` — no redirect here; the dashboard layout
+  performs the unauthenticated redirect.
+- Supabase mode: builds a request-scoped server client, writes refreshed cookies
+  to both request and response, and calls `await supabase.auth.getUser()` to
+  trigger refresh. It does not redirect.
+- Whether a real expired token is refreshed against a live Supabase project is
+  **unverified** (tests use a fake client).
+
+## Tenant relationship / RLS
+
+```
+Auth user.id ──► application User ──► role / clientId / admin assignments
+                                           │
+                                           ▼
+                         accessibleClientIds(): the rule RLS should encode
+```
+
+No RLS policies exist in `packages/database/src/migrations-pg` (001-008), and
+Postgres is not the live application database in any checked-in configuration.
+Adding RLS is required before any Postgres deployment. The current `client-pg.ts`
+opens a direct session-mode connection string, which would bypass RLS if it
+were introduced without changing that path.
 
 ## Dynamic rendering (required)
 
-Auth-scoped routes resolve the user from a request cookie and read the
-provider config, so they must never be statically prerendered — the
-strict production guard would fire during `next build` (NODE_ENV=production
-with no AUTH_PROVIDER set). The following route files therefore declare
-`export const dynamic = "force-dynamic"`:
+Auth-scoped routes resolve a request cookie and provider config, so they must
+not be statically prerendered. The following declare
+`export const dynamic = "force-dynamic"`: `app/page.tsx`, `app/login/page.tsx`,
+and `app/(dashboard)/layout.tsx` (covers all dashboard pages).
 
-- `app/page.tsx` (root redirect)
-- `app/login/page.tsx`
-- `app/(dashboard)/layout.tsx` (covers every dashboard page)
+## Environment (names only; see `docs/environment.md`)
 
-Any future auth-scoped page must either live under `(dashboard)` or add
-the same export. The guard itself is unchanged and still strict for real
-requests in production.
+`AUTH_PROVIDER`, `ALLOW_MOCK_IN_PRODUCTION`, `SUPABASE_URL`,
+`SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`. No values are recorded here.
 
-## What was NOT changed
+## Still not implemented / unverified
 
-- `access.ts` semantics (client own / admin assigned / super_admin all).
-- PricingRule calculation, Package model, InsightSnapshot, raw Meta
-  data, the Collector, collection scheduling, audit semantics.
-
-## Environment
-
-See `.env.example` (placeholders only — no credentials in the repo):
-
-```
-AUTH_PROVIDER=mock            # dev/test default; must be "supabase" in production
-SUPABASE_URL=
-SUPABASE_ANON_KEY=
-```
+- OAuth/PKCE/OTP flows, a browser-side session helper, and RLS policies.
+- Any Supabase Postgres data swap: the data layer remains SQLite at runtime.
+- Live project state, deployed env values, and real token refresh behaviour.

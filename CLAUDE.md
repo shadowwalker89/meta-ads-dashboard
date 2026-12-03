@@ -26,21 +26,27 @@ Project Name: Meta Ads Dashboard
 Goal: Build a Progressive Web App (PWA) for reporting Meta (Facebook/Instagram)
 advertising campaign performance to internal admins and external clients.
 
-Architecture (unchanged since Sprint 4, now implemented, not just planned):
+Architecture (as implemented in code):
 
 ```
-Collector (Playwright, real Meta session)
+systemd user timer → CollectionScheduler (eligibility + per-package due check)
     ↓
-CollectorProvider (interface)
+CollectorProvider (interface, Playwright behind Browser Control)
     ↓
 CollectorOrchestrator (Campaign Discovery, saves via repositories)
     ↓
-Repository interfaces (storage-agnostic)
+Repository interfaces (storage-agnostic, packages/shared)
     ↓
-SQLite implementation (today) → Supabase Postgres (later, same interfaces)
+SQLite implementation (runtime default) | Postgres implementation (selectable,
+not selected in any checked-in configuration)
     ↓
-Dashboard (NOT built yet — reads via the same repositories)
+Dashboard (built — reads via the same repositories)
 ```
+
+Runtime database is SQLite. Supabase is used for Authentication only; the
+Postgres implementation and `migrations-pg` (001-008) exist but are not the
+application database in any checked-in configuration. SQLite migrations are
+001-015. The live deployment configuration is not verifiable from this repo.
 
 Dashboard must never know whether data comes from Playwright or a future Meta API
 collector. `CollectorProvider` is the only component allowed to know the data source.
@@ -54,30 +60,35 @@ too fragile to scrape reliably. Do not revert to DOM scraping without discussing
 
 # CURRENT PROJECT STATUS
 
-Phase 1 (Collector + storage foundation): substantially complete.
-Phase 2 (real Dashboard): in progress — Phase 2B (reporting window UX) and
-Phase 2C (Admin panel: Client/AdAccount management) are implemented.
+Phase 1 (Collector + storage foundation): complete in code.
+Phase 2 (real Dashboard): implemented in code — Admin/Client panels, Supabase
+Auth, and Package feature surfaces; deployment configuration unverified.
 
 ✅ pnpm workspace, Next.js 15 dashboard shell (RTL, Persian, Vazirmatn, dark mode)
-✅ Mock authentication (cookie-based, 3 roles) + route protection
-✅ Domain Model (`docs/domain-model.md`, 10 entities)
-✅ Repository interfaces (`packages/shared`) — storage-agnostic
-✅ SQLite implementation + migrations + seed + tests (`packages/database`)
-✅ Real Playwright Collector: persistent session, Campaign Discovery, real
-   MetricsParser (fa/en digits, currency, %), CSV-export-based collection
-✅ End-to-end pipeline verified against a real logged-in Meta session and a real
-   (draft/zero-delivery) campaign — correctly produced "no data" without crashing
-✅ Real Dashboard: client-facing KPI dashboard (real metrics, pricing, KPI
-   config, reporting-period selector) + Admin panel (Packages, Pricing, KPI
-   config, Clients, AdAccounts) — 136 dashboard tests
+✅ Auth boundary (`lib/auth/`): mock provider for dev/test, real Supabase
+   email/password provider with `@supabase/ssr` cookie sessions, middleware
+   refresh and server-only admin user provisioning
+✅ Domain Model (`docs/domain-model.md`, 13 entities)
+✅ Repository interfaces (`packages/shared`) — storage-agnostic; SQLite and
+   Postgres implementations (`packages/database`)
+✅ SQLite runtime + migrations (001-015) + seed + tests (`packages/database`);
+   Postgres implementation + migrations (001-008) exist but are not selected
+✅ Real Collector: Browser Control human sessions, Meta connection verification,
+   systemd user timer scheduling, stale-job reconciliation (15 min), Campaign
+   Discovery, strict CSV metrics parser (fa/en digits, currency, %)
+✅ Real Dashboard: client KPI dashboard (real metrics, pricing, KPI config,
+   reporting-period selector) consuming Package feature flags, plus Admin panel
+   (Packages, Pricing, KPI config, Clients, AdAccounts, Meta connections, Users)
+✅ End-to-end pipeline exercised against a real logged-in Meta session and a
+   real (draft/zero-delivery) campaign — correctly produced "no data" without crashing
 🔲 Full pipeline NOT yet verified against a real campaign with non-zero metrics
    (blocked on the project owner having a spending campaign available)
-🔲 Supabase Auth (replacing mock auth) — not started
-🔲 Charts / data-export / advanced-reporting feature surfaces (Package feature
-   flags exist and are stored, but are not yet consumed by the UI)
-🔲 Scheduling/cron for periodic Collector runs — not started (manual `pnpm start` only)
+🔲 RLS in Postgres migrations (not live), and live deployment config (unverified)
 🔲 WhatsApp chatbot feature — explicitly deferred to a separate future phase;
    do not mix into current Phase 1/2 work without a dedicated Domain Model + Sprint plan
+
+See `PROJECT.md` "Known issues" for the "All ads" tab warning, cumulative
+snapshot period semantics, duplicate default KPIs and `resultIndicator`.
 
 ----------------------------------------------------
 
@@ -89,10 +100,10 @@ UI: shadcn/ui — **Radix primitives, not Base UI** (`shadcn init -b radix`; Bas
    throughout this codebase — already caused one real bug, already fixed once)
 UI icons: Lucide
 RTL: Vazirmatn font, `dir="rtl"`, `lang="fa"`
-Backend (planned, Phase 2): Supabase (Auth, Realtime, Postgres)
-Collector: Playwright (persistent context, not `launch()`)
+Backend: Supabase Auth (`@supabase/ssr`); no Supabase Realtime in use
+Collector: Playwright (persistent context, not `launch()`), behind Browser Control
 Database (current): SQLite via `better-sqlite3`, no ORM
-Database (future): Supabase PostgreSQL — same Repository interfaces, no rewrite
+Database (selectable, not live): Supabase PostgreSQL — same Repository interfaces, no rewrite
 Deployment (planned): Vercel (dashboard) + Supabase Cloud
 
 ----------------------------------------------------
@@ -107,10 +118,10 @@ Phase 1 — Collector + storage foundation
 Phase 2 — Real Dashboard
   Admin panel (manage clients/packages/pricing/ad accounts — built), Client
   panel (KPIs, pricing, reporting-period selector — built), Supabase Auth
-  (not started), charts/data-export/advanced-reporting feature surfaces
-  (feature flags exist, not yet consumed). UI style follows the existing
+  (implemented in code), charts/data-export/advanced-reporting feature surfaces
+  (flags consumed by the dashboard). UI style follows the existing
   shadcn/ui + Radix + TailAdmin-inspired shell.
-  Status: in progress — 2B (reporting window) and 2C (Client/AdAccount admin) done.
+  Status: implemented in code; live deployment configuration unverified.
 
 Phase 3 — Meta Marketing API
   Replace Playwright collector with official Meta Marketing API, same
@@ -200,8 +211,13 @@ New Repository query needs go in `packages/shared` interfaces first, then
 1. **CSV export, not DOM scraping**, for Collector data (see PROJECT section above).
 2. **No automated Meta login**, ever (see SECURITY above).
 3. **Iranian clients out of scope** (see SECURITY above).
-4. **`clicks` and `linkClicks` are separate `InsightSnapshot` fields** — Meta reports
-   them as genuinely different metrics; explicit product decision to show both.
+4. **Link clicks are the standard metric.** "Link clicks" feeds both `clicks` and
+   `linkClicks` in `InsightSnapshot` (the "کلیک" KPI is link clicks); "Clicks (all)"
+   is stored separately as `clicksAll` and is secondary. CTR/CPC come from Meta's
+   link-rate columns `CTR (link click-through rate)` and
+   `CPC (cost per link click) (USD)`; when absent, they are derived from the stored
+   link counts, never from the "(all)" rate columns. Strict Meta CSV number
+   parsing, `MM/DD/YYYY` reporting dates, and `Cost per results` are supported.
 5. **Repository pagination uses an opaque string cursor**, not offset/limit, at the
    interface level — keeps interfaces storage-agnostic for the future Supabase swap.
    (SQLite implementation may use offset internally; that's an implementation detail.)
@@ -220,11 +236,11 @@ multiple good solutions, explain trade-offs and recommend one.
 # NEXT TASK
 
 Phase 2 continues:
-1. Wire the stored Package feature flags (charts, dataExport, advancedReporting)
-   into the client dashboard UI (currently configurable but not consumed).
-2. Optional next: scheduling/cron for periodic Collector runs (manual
-   `pnpm start` today).
-3. Supabase Auth replaces mock-auth only at the deployment phase — the auth
-   boundary (`lib/auth/`) already isolates providers; keep mock for dev.
+1. Validate the full pipeline against a real spending campaign; verify the
+   "All ads" selector with real DOM evidence (see `PROJECT.md` Known issues).
+2. Supabase Auth replaces mock-auth only at the deployment phase — the auth
+   boundary (`lib/auth/`) already isolates providers; keep mock for dev/test.
+3. Add RLS to Postgres migrations before any Postgres deployment, and clarify
+   cumulative-snapshot reporting-window semantics on the dashboard.
 
 Wait for confirmation before starting any of the above.
